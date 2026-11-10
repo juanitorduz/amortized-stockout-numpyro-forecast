@@ -110,6 +110,8 @@ known-first-party = ["src"]
 ]
 # KERAS_BACKEND must be set before the first keras import.
 "src/__init__.py" = ["E402"]
+# The jupytext source of the notebook holds one line per markdown paragraph.
+"notebooks/*.py" = ["E501"]
 "notebooks/*" = [
     "B018",
     "D103",
