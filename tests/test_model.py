@@ -9,14 +9,15 @@ from jax import random
 from numpyro import handlers
 from numpyro.infer import Predictive
 from numpyro.infer.util import log_likelihood
-from scipy import stats
+from scipy import special, stats
 
-from src.data import INPUTS
+from src.data import FEATURES, INPUTS
 from src.model import (
     COORDINATES,
     Prior,
     availability_factor,
     base_prior,
+    end_of_window,
     panel_model,
     simulate,
     unpack,
@@ -35,33 +36,39 @@ def _inputs(duration: int, num_series: int, seed: int = 0) -> np.ndarray:
     return inputs
 
 
-def _sigmoid(x: float) -> float:
-    return float(1.0 / (1.0 + np.exp(-x)))
+def _logit_beta(a: float, b: float) -> tuple[float, float]:
+    """Median and half the width of the central 90% interval of a Beta, as a Normal on logits."""
+    low, median, high = special.logit(stats.beta.ppf([0.05, 0.5, 0.95], a, b))
+    return float(median), float((high - low) / (2 * stats.norm.ppf(0.95)))
 
 
-def test_base_prior_is_exact_for_the_normal_and_lognormal_priors() -> None:
+def _log_half_normal(scale: float) -> tuple[float, float]:
+    """Median and 95% quantile of a HalfNormal, as a Normal on logarithms."""
+    median, upper = scale * stats.norm.ppf([0.75, 0.975])
+    return float(np.log(median)), float(np.log(upper / median) / stats.norm.ppf(0.95))
+
+
+BASE_MARGINALS = {
+    "level": (1.0, 0.5),
+    "slope": (0.0, 0.05),
+    "log_drift_scale": (-3.0, 1.0),
+    "logit_slope_damping": _logit_beta(8.0, 2.0),
+    "log_slope_scale": (-4.0, 1.0),
+    "log_availability_curvature": (1.0, 0.5),
+    "logit_floor": _logit_beta(2.0, 18.0),
+    "log_sigma": _log_half_normal(0.5),
+    "log_noise_loading": _log_half_normal(0.2),
+    **{f"weekly_{d}": (0.0, 0.2) for d in range(6)},
+    **{f"effect_{name}": (0.0, 0.5) for name in FEATURES},
+}
+
+
+@pytest.mark.parametrize("name", COORDINATES)
+def test_base_prior_gives_each_coordinate_the_marginal_of_the_example(name: str) -> None:
     prior = base_prior()
-    scale = np.diag(prior.scale_tril)
-    expected = {
-        "level": (1.0, 0.5),
-        "log_drift_scale": (-3.0, 1.0),
-        "log_slope_scale": (-4.0, 1.0),
-        "log_availability_curvature": (1.0, 0.5),
-    }
-    for name, (loc, sd) in expected.items():
-        index = COORDINATES.index(name)
-        assert (prior.loc[index], scale[index]) == pytest.approx((loc, sd), abs=1e-5)
-
-
-@pytest.mark.parametrize(
-    ("name", "reference"),
-    [("logit_slope_damping", stats.beta(8.0, 2.0)), ("logit_floor", stats.beta(2.0, 18.0))],
-)
-def test_base_prior_keeps_the_median_of_the_beta_priors(
-    name: str, reference: stats.distributions.rv_frozen
-) -> None:
     index = COORDINATES.index(name)
-    assert _sigmoid(base_prior().loc[index]) == pytest.approx(reference.median(), abs=1e-5)
+    marginal = (prior.loc[index], prior.scale_tril[index, index])
+    assert marginal == pytest.approx(BASE_MARGINALS[name], abs=1e-5)
 
 
 def test_base_prior_with_a_scale_puts_the_log_scale_first() -> None:
@@ -70,26 +77,59 @@ def test_base_prior_with_a_scale_puts_the_log_scale_first() -> None:
     assert unknown.loc.shape == (len(COORDINATES) + 1,)
     assert (unknown.loc[0], unknown.scale_tril[0, 0]) == pytest.approx((1.7, 0.4))
     np.testing.assert_allclose(unknown.loc[1:], known.loc)
+    np.testing.assert_array_equal(unknown.scale_tril[1:, 1:], known.scale_tril)
+    np.testing.assert_array_equal(unknown.scale_tril, np.diag(np.diag(unknown.scale_tril)))
 
 
-def test_unpack_constrains_the_parameters() -> None:
-    u = random.normal(random.PRNGKey(0), (50, len(COORDINATES))) * 3.0
-    theta = unpack(u, scale=jnp.ones(50))
-    for positive in (theta.drift_scale, theta.slope_scale, theta.sigma, theta.noise_loading):
-        assert bool(jnp.all(positive > 0))
-    for share in (theta.slope_damping, theta.floor):
-        assert bool(jnp.all((share > 0) & (share < 1)))
-    assert theta.weekly.shape == (50, 7)
+@pytest.mark.parametrize("scale_is_known", [True, False])
+def test_unpack_maps_each_coordinate_to_its_own_parameter(scale_is_known: bool) -> None:
+    rng = np.random.default_rng(0)
+    values = {name: rng.uniform(-2.0, 2.0, size=3).astype(np.float32) for name in COORDINATES}
+    u = np.stack([values[name] for name in COORDINATES], axis=-1)
+    scale = np.array([2.0, 5.0, 11.0], dtype=np.float32)
+    if scale_is_known:
+        theta = unpack(jnp.asarray(u), scale=scale)
+    else:
+        theta = unpack(jnp.asarray(np.column_stack([np.log(scale), u])))
+
+    expected = {
+        "scale": scale,
+        "level": values["level"],
+        "slope": values["slope"],
+        "drift_scale": np.exp(values["log_drift_scale"]),
+        "slope_damping": special.expit(values["logit_slope_damping"]),
+        "slope_scale": np.exp(values["log_slope_scale"]),
+        "availability_curvature": np.exp(values["log_availability_curvature"]),
+        "floor": special.expit(values["logit_floor"]),
+        "sigma": np.exp(values["log_sigma"]),
+        "noise_loading": np.exp(values["log_noise_loading"]),
+        "effects": np.stack([values[f"effect_{name}"] for name in FEATURES], axis=-1),
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(getattr(theta, name), value, rtol=1e-5, err_msg=name)
+    free_weekly = np.stack([values[f"weekly_{d}"] for d in range(6)], axis=-1)
+    assert theta.weekly.shape == (3, 7)
     np.testing.assert_allclose(theta.weekly.sum(axis=-1), 0.0, atol=1e-5)
-    np.testing.assert_allclose(theta.effects, u[:, -4:])
+    np.testing.assert_allclose(
+        np.diff(theta.weekly[:, :6], axis=-1), np.diff(free_weekly, axis=-1), atol=1e-5
+    )
 
 
-def test_unpack_reads_the_scale_from_the_first_coordinate_when_it_is_unknown() -> None:
-    u = random.normal(random.PRNGKey(1), (5, len(COORDINATES)))
-    log_scale = jnp.array([0.0, 1.0, 2.0, 3.0, 4.0])
-    with_scale = unpack(jnp.concatenate([log_scale[:, None], u], axis=-1))
-    np.testing.assert_allclose(with_scale.scale, jnp.exp(log_scale), rtol=1e-6)
-    np.testing.assert_allclose(with_scale.level, unpack(u, scale=jnp.ones(5)).level)
+def test_end_of_window_replaces_the_state_by_the_last_day_of_the_paths() -> None:
+    num_draws, num_days, num_series, dim = 2, 4, 3, len(COORDINATES) + 1
+    u = np.arange(num_draws * num_series * dim, dtype=np.float32).reshape(
+        num_draws, num_series, dim
+    )
+    path = np.arange(num_draws * num_days * num_series, dtype=np.float32).reshape(
+        num_draws, num_days, num_series
+    )
+    level, slope = 1_000.0 + path, 2_000.0 + path
+    moved = end_of_window(u, level, slope)
+
+    np.testing.assert_array_equal(moved[..., 1], level[:, -1])
+    np.testing.assert_array_equal(moved[..., 2], slope[:, -1])
+    np.testing.assert_array_equal(moved[..., 0], u[..., 0])
+    np.testing.assert_array_equal(moved[..., 3:], u[..., 3:])
 
 
 @pytest.mark.parametrize(("curvature", "floor"), [(0.5, 0.05), (3.0, 0.2), (12.0, 0.0)])
@@ -99,6 +139,70 @@ def test_availability_factor_goes_from_the_floor_to_one(curvature: float, floor:
     assert float(factor[0]) == pytest.approx(floor, abs=1e-6)
     assert float(factor[-1]) == pytest.approx(1.0, abs=1e-6)
     assert bool(jnp.all(jnp.diff(factor) > 0))
+
+
+def test_the_sales_distribution_follows_the_documented_mean_and_noise() -> None:
+    """Location and scale of ``obs`` against the equations of the module docstring."""
+    scale = np.array([2.0, 5.0])
+    level_before = np.array([1.0, 0.5])
+    drift_scale = np.array([0.1, 0.2])
+    curvature, floor = np.array([3.0, 1.5]), np.array([0.1, 0.3])
+    sigma, loading = np.array([0.3, 0.2]), np.array([0.1, 0.05])
+    weekly = np.array(
+        [[0.3, -0.1, 0.2, -0.5, 0.4, -0.3, 0.0], [-0.2, 0.1, 0.4, -0.4, -0.1, 0.2, 0.0]]
+    )
+    effects = np.array([[0.5, -0.2, 0.1, 0.3], [-0.4, 0.6, 0.2, -0.1]])
+    availability = np.array([[1.0, 0.5], [0.0, 0.8], [0.6, 1.0]])
+    features = np.array(
+        [
+            [[0.2, 0.0], [0.0, 0.3], [0.1, 0.1]],
+            [[1.0, 0.0], [0.0, 0.0], [1.0, 1.0]],
+            [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0]],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 1.0]],
+        ]
+    )
+    weekday = np.array([5, 6, 0])
+    decentered = np.array([[1.0, -1.0], [0.5, 2.0], [-2.0, 0.0]])
+    slope = np.array([[0.1, -0.05], [0.05, 0.0], [0.2, 0.1]])
+
+    inputs = np.zeros((len(INPUTS), 3, 2), dtype=np.float32)
+    inputs[0], inputs[1:5] = availability, features
+    inputs[5 + weekday, np.arange(3)] = 1.0
+    u = np.column_stack(
+        [
+            np.log(scale),
+            level_before,
+            np.zeros(2),
+            np.log(drift_scale),
+            np.zeros(2),
+            np.zeros(2),
+            np.log(curvature),
+            special.logit(floor),
+            np.log(sigma),
+            np.log(loading),
+            weekly[:, :6],
+            effects,
+        ]
+    )
+    sites = {
+        "centered_drift": jnp.asarray(0.0),
+        "u": jnp.asarray(u, dtype=jnp.float32),
+        "drift_decentered": jnp.asarray(decentered, dtype=jnp.float32),
+        "slope": jnp.asarray(slope, dtype=jnp.float32),
+    }
+    model = partial(panel_model, prior=base_prior(log_scale=(0.0, 1.0)))
+    seeded = handlers.seed(handlers.substitute(model, sites), random.PRNGKey(0))
+    sales = handlers.trace(seeded).get_trace(jnp.asarray(inputs))["obs"]["fn"]
+
+    level = level_before + np.cumsum(drift_scale * decentered, axis=0) + np.cumsum(slope, axis=0)
+    regression = sum(effects[:, c] * features[c] for c in range(4))
+    factor = floor + (1 - floor) * (1 - np.exp(-curvature * availability)) / (
+        1 - np.exp(-curvature)
+    )
+    mean = scale * factor * (level + weekly.T[weekday] + regression)
+    noise = scale * (factor * (sigma + loading * np.log1p(np.exp(level))) + 0.02)
+    np.testing.assert_allclose(sales.loc, mean, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(sales.scale, noise, rtol=1e-4)
 
 
 def test_a_known_scale_and_a_sampled_scale_give_the_same_likelihood() -> None:

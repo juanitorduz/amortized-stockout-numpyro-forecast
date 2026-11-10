@@ -53,6 +53,35 @@ def test_the_score_of_a_point_forecast_is_its_absolute_error(forecast: float, y:
     assert scores["crps"].item() == pytest.approx(abs(forecast - y))
 
 
+def test_every_series_and_day_gets_the_score_of_its_own_forecast_and_sales() -> None:
+    """Point forecasts: the score of a cell is its absolute error, different in every cell."""
+    forecast = {"m1": np.array([[1.0, 20.0], [3.0, 40.0], [5.0, 60.0]])}
+    forecast["m2"] = forecast["m1"] + 100.0
+    sales = np.array([[1.5, 18.0], [3.0, 47.0], [0.0, 71.0]])
+    frames = [
+        quantile_forecast(np.tile(values, (10, 1, 1)), ["a", "b"], DAYS, method)
+        for method, values in forecast.items()
+    ]
+    actuals = pl.DataFrame(
+        {
+            "unique_id": ["a"] * 3 + ["b"] * 3,
+            "ds": DAYS * 2,
+            "y": sales.T.reshape(-1),
+        }
+    ).sample(fraction=1.0, shuffle=True, seed=0)
+    scores = score_forecasts(pl.concat(frames[::-1]), actuals)
+
+    assert scores["method"].to_list() == ["m1"] * 6 + ["m2"] * 6
+    assert scores["unique_id"].to_list() == (["a"] * 3 + ["b"] * 3) * 2
+    assert scores["ds"].to_list() == DAYS * 4
+    assert scores["y"].to_list() == [1.5, 3.0, 0.0, 18.0, 47.0, 71.0] * 2
+    assert scores["crps"].to_list() == pytest.approx(
+        [0.5, 0.0, 5.0, 2.0, 7.0, 11.0, 99.5, 100.0, 105.0, 102.0, 93.0, 89.0]
+    )
+    assert scores["covered"].to_list() == [False, True, False, False, False, False] + [False] * 6
+    assert scores["pit"].to_list() == [19, 0, 0, 0, 19, 19] + [0] * 6
+
+
 def test_the_score_tracks_the_sample_crps_of_normal_draws() -> None:
     rng = np.random.default_rng(0)
     draws = rng.normal(50.0, 5.0, size=(20_000, 1, 1))

@@ -15,6 +15,7 @@ from src.data import (
     PANEL_SCHEMA,
     QUANTILE_COLUMNS,
     QUANTILES,
+    Information,
     build_panel,
     context_window,
     discount_magnitude,
@@ -172,12 +173,14 @@ def test_forecast_window_starts_at_the_origin(panel: pl.DataFrame, origin: date)
     assert future["ds"].unique().sort().to_list() == [origin + timedelta(days=d) for d in range(5)]
 
 
-def test_inputs_ahead_hides_the_sales(panel: pl.DataFrame, origin: date) -> None:
+@pytest.mark.parametrize("information", ["planned", "realized"])
+def test_inputs_ahead_hides_the_sales(
+    panel: pl.DataFrame, origin: date, information: Information
+) -> None:
     future = forecast_window(panel, origin, 5)
-    for information in ("planned", "realized"):
-        ahead = inputs_ahead(context_window(panel, origin, 7), future, information, 1.0)
-        assert ahead["y"].null_count() == ahead.height
-        assert ahead.height == future.height
+    ahead = inputs_ahead(context_window(panel, origin, 7), future, information, 1.0)
+    assert ahead["y"].null_count() == ahead.height
+    assert ahead.select("unique_id", "ds").equals(future.select("unique_id", "ds"))
 
 
 def test_inputs_ahead_realized_keeps_the_recorded_availability(
@@ -195,12 +198,21 @@ def test_inputs_ahead_planned_is_the_mean_of_the_last_week_of_the_context(
     context = context_window(panel, origin, k)
     ahead = inputs_ahead(context, forecast_window(panel, origin, 5), "planned", 1.0)
     last_week = context_window(panel, origin, min(k, 7))
-    for unique_id in panel["unique_id"].unique():
-        expected = last_week.filter(pl.col("unique_id") == unique_id)["availability"].mean()
-        planned = ahead.filter(pl.col("unique_id") == unique_id)["availability"]
-        assert planned.to_list() == pytest.approx([expected] * 5)
+    mean_of_each_series = last_week.group_by("unique_id").agg(pl.col("availability").mean())
+    expected = ahead.select("unique_id").join(mean_of_each_series, on="unique_id", how="left")
+    assert ahead["availability"].to_list() == pytest.approx(expected["availability"].to_list())
     kept = ["discount_magnitude", "activity_flag", "holiday_flag", "post_launch"]
     assert ahead.select(kept).equals(forecast_window(panel, origin, 5).select(kept))
+
+
+def test_inputs_ahead_planned_does_not_depend_on_the_row_order_of_the_context(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    context, future = context_window(panel, origin, 12), forecast_window(panel, origin, 5)
+    shuffled = context.sample(fraction=1.0, shuffle=True, seed=0)
+    assert inputs_ahead(shuffled, future, "planned", 1.0).equals(
+        inputs_ahead(context, future, "planned", 1.0)
+    )
 
 
 def test_inputs_ahead_planned_without_context_uses_the_default(
@@ -221,8 +233,8 @@ def test_to_arrays_puts_series_last_and_follows_the_input_order(panel: pl.DataFr
         pl.col("unique_id") == arrays.unique_id[series], pl.col("ds") == arrays.ds[day]
     )
     assert arrays.sales[day, series] == pytest.approx(row["y"].item())
-    for position, name in enumerate(("availability", *FEATURES)):
-        assert arrays.inputs[position, day, series] == pytest.approx(row[name].item())
+    expected = row.select("availability", *FEATURES).row(0)
+    assert arrays.inputs[: 1 + len(FEATURES), day, series].tolist() == pytest.approx(expected)
 
 
 def test_to_arrays_weekday_indicators_start_on_monday() -> None:
@@ -230,9 +242,7 @@ def test_to_arrays_weekday_indicators_start_on_monday() -> None:
     arrays = to_arrays(panel)
     weekday_block = arrays.inputs[len(INPUTS) - 7 :, :, 0]
     assert weekday_block.sum(axis=0).tolist() == [1.0] * 14
-    assert FIRST_DAY.weekday() == 0
-    assert weekday_block[:, 0].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    assert weekday_block[:, 8].tolist() == [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert weekday_block.argmax(axis=0).tolist() == [day.weekday() for day in arrays.ds]
 
 
 def test_to_arrays_keeps_hidden_sales_as_nan(panel: pl.DataFrame, origin: date) -> None:

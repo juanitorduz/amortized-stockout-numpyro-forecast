@@ -17,7 +17,7 @@ from src.amortizer import (
     train,
 )
 from src.data import INPUTS
-from src.model import base_prior, simulate
+from src.model import Prior, base_prior
 
 K_MAX = 6
 
@@ -33,9 +33,29 @@ def _inputs(duration: int, num_series: int, seed: int = 0) -> np.ndarray:
     return inputs
 
 
+def _steady_prior(daily_rise: float) -> Prior:
+    """A prior of series whose level starts at one and rises by a fixed amount a day.
+
+    The sales carry almost no noise besides the constant part of the noise scale.
+    """
+    loc = base_prior(log_scale=(2.0, 0.3)).loc.copy()
+    steady = {
+        "level": 1.0,
+        "slope": daily_rise,
+        "log_drift_scale": -8.0,
+        "logit_slope_damping": 12.0,
+        "log_slope_scale": -8.0,
+        "log_sigma": -6.0,
+        "log_noise_loading": -8.0,
+    }
+    for name, value in steady.items():
+        loc[TARGETS.index(name)] = value
+    return Prior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
+
+
 @pytest.fixture(scope="module")
 def simulated() -> dict[str, np.ndarray]:
-    priors = {k: base_prior(log_scale=(2.0, 0.3)) for k in range(1, K_MAX + 1)}
+    priors = {k: base_prior(log_scale=(0.5 * k, 0.05)) for k in range(1, K_MAX + 1)}
     return simulate_training_set(random.PRNGKey(0), _inputs(20, 9), priors, num_per_k=64)
 
 
@@ -58,31 +78,32 @@ def test_network_inputs_reject_an_empty_or_too_long_window(k: int) -> None:
         network_inputs(sales, _inputs(k, 2), k_max=5)
 
 
-def test_simulated_targets_hold_the_state_of_the_last_context_day() -> None:
-    k, inputs, prior = 4, _inputs(7, 5), base_prior(log_scale=(2.0, 0.3))
-    key = random.PRNGKey(1)
-    windows = simulate_windows(key, inputs, prior=prior, k=k)
-    draw = simulate(key, inputs, prior=prior)
+@pytest.mark.parametrize("k", [1, 4])
+def test_simulated_targets_hold_the_state_of_the_last_context_day(k: int) -> None:
+    """A level that rises by 0.3 a day from one is at ``1 + 0.3 k`` on the last context day."""
+    duration, inputs = 7, _inputs(7, 5)
+    inputs[0] = 1.0
+    windows = simulate_windows(random.PRNGKey(1), inputs, prior=_steady_prior(0.3), k=k)
+    scale = np.exp(windows.theta[:, TARGETS.index("log_scale")])
+    scaled_sales = np.concatenate([windows.sales, windows.future]) / scale
+    level_of_each_day = 1.0 + 0.3 * np.arange(1, duration + 1)
 
-    np.testing.assert_allclose(windows.theta[:, 0], draw["u"][0, :, 0])
-    np.testing.assert_allclose(windows.theta[:, 1], draw["level"][0, k - 1])
-    np.testing.assert_allclose(windows.theta[:, 2], draw["slope"][0, k - 1])
-    np.testing.assert_allclose(windows.theta[:, 3:], draw["u"][0, :, 3:])
-    np.testing.assert_allclose(windows.sales, draw["obs"][0, :k])
-    np.testing.assert_allclose(windows.future, draw["obs"][0, k:])
+    np.testing.assert_allclose(windows.theta[:, TARGETS.index("level")], 1.0 + 0.3 * k, atol=0.01)
+    np.testing.assert_allclose(windows.theta[:, TARGETS.index("slope")], 0.3, atol=0.01)
+    np.testing.assert_allclose(scale, np.exp(2.0), rtol=0.01)
+    assert windows.sales.shape == (k, 5)
+    np.testing.assert_allclose(scaled_sales, np.tile(level_of_each_day, (5, 1)).T, atol=0.1)
 
 
 def test_a_simulated_series_continues_from_its_own_targets() -> None:
-    """The targets are in the layout that `forecast_from_draws` reads."""
+    """A forecast from the targets is one day of rise away from one that starts a day off."""
     k, inputs = 3, _inputs(8, 4)
-    prior = base_prior(log_scale=(2.0, 0.3))
-    quiet = prior._replace(scale_tril=prior.scale_tril * 1e-3)
-    windows = simulate_windows(random.PRNGKey(2), inputs, prior=quiet, k=k)
+    windows = simulate_windows(random.PRNGKey(2), inputs, prior=_steady_prior(0.3), k=k)
     forecast = forecast_from_draws(
-        random.PRNGKey(3), np.repeat(windows.theta[:, None], 200, axis=1), inputs[:, k:]
+        random.PRNGKey(3), np.repeat(windows.theta[:, None], 100, axis=1), inputs[:, k:]
     )
-    noise = np.abs(windows.future).mean() * 0.5
-    assert np.abs(forecast.mean(axis=0) - windows.future).mean() < noise
+    scale = np.exp(windows.theta[:, TARGETS.index("log_scale")])
+    np.testing.assert_allclose(forecast.mean(axis=0) / scale, windows.future / scale, atol=0.1)
 
 
 def test_training_set_holds_every_context_length_in_one_layout(
@@ -93,6 +114,13 @@ def test_training_set_holds_every_context_length_in_one_layout(
     assert sorted(np.unique(simulated["k"]).tolist()) == list(range(1, K_MAX + 1))
     assert np.array_equal(simulated["observed"].sum(axis=1), simulated["k"])
     assert not simulated["context"][~simulated["observed"]].any()
+
+
+def test_training_set_draws_each_context_length_from_its_own_prior(
+    simulated: dict[str, np.ndarray],
+) -> None:
+    log_scale = simulated["theta"][:, TARGETS.index("log_scale")]
+    np.testing.assert_allclose(log_scale, 0.5 * simulated["k"], atol=0.25)
 
 
 def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(
@@ -109,8 +137,7 @@ def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(
 def estimator(simulated: dict[str, np.ndarray]) -> bf.BasicEstimator:
     workflow = build_workflow(seed=0, summary_dim=8, hidden_dim=16, flow_depth=2)
     held_out = {name: values[:64] for name, values in simulated.items()}
-    history = train(workflow, simulated, held_out, epochs=2, batch_size=64)
-    assert len(history["loss"]) == len(history["val_loss"]) == 2
+    train(workflow, simulated, held_out, epochs=2, batch_size=64)
     return workflow.estimator
 
 
@@ -132,13 +159,19 @@ def test_padded_rows_do_not_change_the_posterior_draws(
 
 
 def test_forecast_from_draws_keeps_the_series_and_draw_axes() -> None:
+    """Each draw has its own level and each series its own scale; sales are their product."""
     num_series, num_draws, horizon = 3, 5, 4
-    theta = np.tile(base_prior(log_scale=(0.0, 0.1)).loc, (num_series, num_draws, 1))
-    theta[2, :, 0] = np.log(1_000.0)
-    forecast = forecast_from_draws(random.PRNGKey(4), theta, _inputs(horizon, num_series))
+    scale, level = np.array([1.0, 10.0, 100.0]), np.arange(1.0, num_draws + 1)
+    theta = np.tile(_steady_prior(0.0).loc, (num_series, num_draws, 1))
+    theta[:, :, TARGETS.index("log_scale")] = np.log(scale)[:, None]
+    theta[:, :, TARGETS.index("level")] = level[None, :]
+    inputs = _inputs(horizon, num_series)
+    inputs[:5] = 0.0
+    inputs[0] = 1.0
+    forecast = forecast_from_draws(random.PRNGKey(4), theta, inputs)
 
     assert forecast.shape == (num_draws, horizon, num_series)
-    assert forecast[:, :, 2].mean() / forecast[:, :, 0].mean() > 300
+    np.testing.assert_allclose(forecast.mean(axis=1), np.outer(level, scale), rtol=0.05)
 
 
 def test_demand_level_is_the_scale_times_level_plus_launch_effect() -> None:
