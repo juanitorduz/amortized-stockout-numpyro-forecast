@@ -1,0 +1,6 @@
+{
+  "v1": "RESULTS.md approach rebuilt on the v2 panel by scripts/17_v1_vs_v2.py of the v2 release: example panel model (sampled path, 40k SVI steps), 4-component Gaussian-mixture prior, fixed 14-day amortizer; k=28 reads the last 14 days; k=0 is the mixture prior's predictive. No k=7 (input length fixed at 14).",
+  "v2": "RESULTS_V2 sections 1-8: hierarchical panel model with a panel-wide availability curve, path filtered by dynestyx, hierarchical predictive with store context, store-aware variable-length amortizer; k=0 is the hierarchical predictive with the store.",
+  "samples": 500,
+  "data": "v2 preset synthetic panel (cold_known, cold_new)"
+}

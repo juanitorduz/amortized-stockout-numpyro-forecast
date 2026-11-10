@@ -1,0 +1,113 @@
+[project]
+name = "amortized-stockout"
+version = "0.1.0"
+description = "Amortized cold-start retail demand forecasting under stockouts (numpyro_forecast + dynestyx + BayesFlow/JAX)"
+authors = [{ name = "Juan Orduz" }]
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "bayesflow>=2.1.0",
+    "beartype>=0.22",
+    "dynestyx>=0.6.0",
+    "equinox>=0.13",
+    "huggingface-hub>=0.30",
+    "jax>=0.7",
+    "jaxtyping>=0.3.11",
+    "keras>=3.15",
+    "matplotlib>=3.11.1",
+    "numpy>=2.5",
+    "numpyro>=0.22",
+    "numpyro-forecast>=0.4.0",
+    "optax>=0.2",
+    "polars>=1.0",
+    "pyarrow>=15",
+    "scipy>=1.14",
+    "scikit-learn>=1.6",
+    "xarray>=2025.1",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "ipywidgets>=8.1.9",
+    "jupytext>=1.19.6",
+    "nbconvert>=7.17.2",
+    "pytest>=8",
+    "pytest-cov",
+    "ruff>=0.14",
+    "ty",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "amortized_stockout"
+module-root = "src"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+extend-exclude = ["docs/history"]
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W",      # pycodestyle / pyflakes
+    "I",                # isort
+    "N",                # pep8-naming
+    "UP",               # pyupgrade
+    "B",                # bugbear
+    "SIM",              # simplify
+    "RUF",              # ruff-specific
+    "D",                # pydocstyle (numpy convention)
+    "ANN",              # type annotations
+    "NPY",              # numpy
+    "PT",               # pytest style
+]
+ignore = [
+    "D105",   # magic method docstrings
+    "D107",   # __init__ docstrings
+    "D203",   # one-blank-line-before-class (conflicts with D211)
+    "D401",   # imperative mood; numpy-style summaries are often noun phrases
+    "D213",   # multi-line-summary-second-line (conflicts with D212)
+    "ANN401", # Any in signatures
+    "RUF012", # mutable class attributes (dataclass defaults are handled)
+    "F722",   # jaxtyping string annotations look like forward references
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "ANN", "S101"]
+"scripts/**" = ["D"]
+"notebooks/**" = ["D", "E501"]  # markdown cells carry long LaTeX lines
+
+[tool.ruff.lint.isort]
+known-first-party = ["amortized_stockout"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ty.environment]
+python = "./.venv"
+
+[tool.ty.src]
+include = ["src", "scripts", "tests", "notebooks"]
+
+[tool.ty.rules]
+# jaxtyping annotations are strings parsed by jaxtyping at runtime, not forward references.
+invalid-type-form = "ignore"
+unresolved-import = "warn"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -ra -m 'not slow'"
+markers = ["slow: the end-to-end smoke pipeline (minutes); run with `pytest -m slow`"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
+env = []

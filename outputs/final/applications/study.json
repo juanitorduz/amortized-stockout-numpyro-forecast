@@ -1,0 +1,14 @@
+{
+  "fits": [
+    "kalman",
+    "latent",
+    "kalman_naive",
+    "kalman_example_prior"
+  ],
+  "feature_names": [
+    "discount_magnitude",
+    "activity_flag",
+    "holiday_flag",
+    "post_ramp"
+  ]
+}
