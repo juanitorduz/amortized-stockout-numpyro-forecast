@@ -139,9 +139,10 @@ CONFIGS = {
 """The settings of the development and of the final origin.
 
 The development origin ran both treatments of the dynamics. The base treatment
-scored better on the primary endpoint and its coverage, pooled over the context
-lengths, stayed between 85% and 95% in every third of the horizon. It is the
-first, reported one, and the only one of the final origin.
+scored better on the primary endpoint. Its coverage by third of the horizon,
+pooled over the context lengths, was 95%, 93% and 93%, where the fitted
+treatment fell from 91% to 74%. It is the first, reported one, and the only
+one of the final origin.
 """
 
 
@@ -925,12 +926,11 @@ def refit_seconds(
 def stage_timing(cfg: Config) -> None:
     """Time the two inference routes alone, for one new series and for all cold series.
 
-    Each route runs twice per batch size, and both runs are stored. The second
-    amortized run reuses the compiled network and forecast. `fit_panel`
-    compiles its program on every call, so a second refit is not faster than
-    the first: its time is what a refit costs in use. A refit of 100 steps
-    measures that fixed cost, compilation and the draws from the guide, with
-    almost no optimization.
+    Each route runs twice per batch size, and both runs are stored. The first
+    run of each route also pays what a process pays once. The second amortized
+    run reuses the compiled network and forecast. `fit_panel` still compiles
+    its program on every call: a refit of 100 steps measures that fixed cost,
+    compilation and the draws from the guide, with almost no optimization.
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
