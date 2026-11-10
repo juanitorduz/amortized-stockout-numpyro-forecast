@@ -36,6 +36,12 @@ REPO_ID = "Dingdong-Inc/FreshRetailNet-50K"
 FILENAME = "data/train.parquet"
 """The parquet file of the training split inside `REPO_ID`."""
 
+REVISION = "c374e85975c82816c495acfa904cc55ab14a47d3"
+"""The commit of `REPO_ID` the study uses."""
+
+PLAN_WINDOW = 7
+"""Number of most recent days whose mean availability is the planned availability."""
+
 HOURS_PER_DAY = 24
 """Length of the hourly sales and stockout lists of one day."""
 
@@ -156,7 +162,9 @@ def load_raw() -> pl.LazyFrame:
     polars.LazyFrame
         The raw frame, with its column names and dtypes checked against `RAW_SCHEMA`.
     """
-    path = hf_hub_download(repo_id=REPO_ID, filename=FILENAME, repo_type="dataset")
+    path = hf_hub_download(
+        repo_id=REPO_ID, filename=FILENAME, repo_type="dataset", revision=REVISION
+    )
     return RAW_SCHEMA.validate(pl.scan_parquet(path))
 
 
@@ -340,7 +348,8 @@ def inputs_ahead(
     """Return the inputs of the forecast days that a method is allowed to read.
 
     The sales are set to null. Under ``"planned"`` the availability of each
-    series is replaced by the mean availability of its context window, because
+    series is replaced by its mean availability over the last `PLAN_WINDOW`
+    days of the context (over the whole context when it is shorter), because
     the recorded availability of a forecast day is partly an outcome of that
     day's demand. Promotions, the discount and the calendar are plans and stay.
 
@@ -364,7 +373,8 @@ def inputs_ahead(
     ahead = future.with_columns(pl.lit(None, dtype=pl.Float64).alias("y"))
     if information == "realized":
         return ahead
-    planned = context.group_by("unique_id").agg(pl.col("availability").mean().alias("planned"))
+    recent = pl.col("availability").sort_by("ds").tail(PLAN_WINDOW)
+    planned = context.group_by("unique_id").agg(recent.mean().alias("planned"))
     return (
         ahead.join(planned, on="unique_id", how="left")
         .with_columns(pl.col("planned").fill_null(default_availability).alias("availability"))

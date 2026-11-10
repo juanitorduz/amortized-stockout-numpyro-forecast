@@ -8,7 +8,8 @@ and refits a set of cold series on their context windows.
 `population_prior()` turns the warm fit into the prior of a new series: the
 mean and covariance, over warm series and posterior draws, of the log scale,
 the state on the day before the new series' window and the static coordinates
-(`pooled_parameters()`).
+(`pooled_parameters()`). `population_draws()` draws from the same pooled
+vectors without the Normal.
 """
 
 from collections.abc import Mapping
@@ -34,6 +35,9 @@ Array = jax.Array
 
 Dynamics = Literal["fitted", "base"]
 """How `population_prior()` treats the dynamics coordinates."""
+
+_DYNAMICS = [COORDINATES.index(name) for name in DYNAMICS]
+_DYNAMICS_AFTER_SCALE = [1 + index for index in _DYNAMICS]
 
 
 class PanelFit(NamedTuple):
@@ -100,9 +104,7 @@ def fit_panel(
 ) -> PanelFit:
     """Fit the model with mean-field SVI and draw its posterior.
 
-    The guide starts at the prior medians. With the default uniform
-    initialization the same optimizer stops at a worse optimum on this model
-    (a final loss of 198,230 against 131,907 on the warm panel).
+    The guide starts at the prior medians (``init_to_median``).
 
     Parameters
     ----------
@@ -235,13 +237,63 @@ def population_prior(
     loc, covariance = pooled.mean(axis=0), np.cov(pooled, rowvar=False)
     if dynamics == "base":
         base = base_prior()
-        base_index = [COORDINATES.index(name) for name in DYNAMICS]
-        index = [1 + i for i in base_index]
-        loc[index] = base.loc[base_index]
+        index = _DYNAMICS_AFTER_SCALE
+        loc[index] = base.loc[_DYNAMICS]
         covariance[index, :] = 0.0
         covariance[:, index] = 0.0
-        covariance[index, index] = np.diag(base.scale_tril)[base_index] ** 2
+        covariance[index, index] = np.diag(base.scale_tril)[_DYNAMICS] ** 2
     return Prior(
         loc=loc.astype(np.float32),
         scale_tril=np.linalg.cholesky(covariance).astype(np.float32),
     )
+
+
+def population_draws(
+    rng_key: Array,
+    posterior: Mapping[str, np.ndarray],
+    log_scale: Float[np.ndarray, " series"],
+    *,
+    k: int,
+    dynamics: Dynamics = "fitted",
+    num_draws: int,
+    num_series: int,
+) -> Float[np.ndarray, " draws new_series dim"]:
+    """Draw the parameters of new series from the pooled vectors of the warm series.
+
+    This is `population_prior()` without its Normal: every draw is one row of
+    `pooled_parameters()`. With ``dynamics="base"`` the `~src.model.DYNAMICS`
+    coordinates of each draw are independent draws of the base prior, as in
+    the population prior.
+
+    Parameters
+    ----------
+    rng_key
+        The random key.
+    posterior
+        Draws of a warm fit with a known scale (see `pooled_parameters()`).
+    log_scale
+        The log scale of each warm series.
+    k
+        Days of history of the new series, between zero and the fitted length.
+    dynamics
+        The treatment of the dynamics coordinates.
+    num_draws
+        Number of draws per new series.
+    num_series
+        Number of new series.
+
+    Returns
+    -------
+    numpy.ndarray
+        Vectors with the log scale first, shape ``(num_draws, num_series, dim)``.
+    """
+    key_rows, key_dynamics = random.split(rng_key)
+    pooled = pooled_parameters(posterior, log_scale, k=k)
+    shape = (num_draws, num_series)
+    draws = pooled[np.asarray(random.choice(key_rows, pooled.shape[0], shape))]
+    if dynamics == "base":
+        base = base_prior()
+        noise = np.asarray(random.normal(key_dynamics, (*shape, len(_DYNAMICS))))
+        scale = np.diag(base.scale_tril)[_DYNAMICS]
+        draws[..., _DYNAMICS_AFTER_SCALE] = base.loc[_DYNAMICS] + scale * noise
+    return draws

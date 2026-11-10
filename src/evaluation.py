@@ -116,10 +116,13 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
 
     Raises
     ------
+    pandera.errors.SchemaError
+        If ``forecasts`` breaks `src.data.FORECAST_SCHEMA`.
     ValueError
         If a forecast row has no observed sales.
     """
     keys = ["method", "unique_id", "ds"]
+    forecasts = FORECAST_SCHEMA.validate(forecasts)
     scored = forecasts.join(actuals.select("unique_id", "ds", "y"), on=["unique_id", "ds"])
     if scored.height != forecasts.height or scored["y"].null_count() > 0:
         msg = "every forecast row needs observed sales"
@@ -138,7 +141,7 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
             *keys,
             "y",
             (2.0 * pl.col("pinball")).alias("crps"),
-            ((pl.col("y") >= pl.col(low)) & (pl.col("y") <= pl.col(high))).alias("covered"),
+            pl.col("y").is_between(pl.col(low), pl.col(high)).alias("covered"),
             pl.sum_horizontal([pl.col(name) < pl.col("y") for name in QUANTILE_COLUMNS])
             .cast(pl.Int32)
             .alias("pit"),
@@ -215,10 +218,14 @@ def paired_bootstrap(
     if paired.is_empty():
         msg = f"{method!r} and {reference!r} share no scored cell"
         raise ValueError(msg)
-    clusters = paired.group_by(cluster).agg(
-        (pl.col("crps") - pl.col("crps_reference")).sum().alias("difference"),
-        pl.col("crps_reference").sum().alias("reference"),
-        pl.len().cast(pl.Float64).alias("cells"),
+    clusters = (
+        paired.group_by(cluster)
+        .agg(
+            (pl.col("crps") - pl.col("crps_reference")).sum().alias("difference"),
+            pl.col("crps_reference").sum().alias("reference"),
+            pl.len().cast(pl.Float64).alias("cells"),
+        )
+        .sort(cluster)
     )
     if clusters.height < 2:
         msg = f"the bootstrap needs at least two values of {cluster!r}, got {clusters.height}"
@@ -255,14 +262,15 @@ def verdict(comparison: Comparison, margin: float = 0.02) -> Verdict:
     Returns
     -------
     str
-        ``"better"`` if the whole interval is below zero, ``"worse"`` if it is
-        above zero, ``"not worse"`` if its upper bound is below the margin, and
-        ``"undecided"`` otherwise.
+        The first that applies: ``"better"`` if the whole interval is below
+        zero, ``"not worse"`` if its upper bound is below the margin,
+        ``"worse"`` if the whole interval is above zero, and ``"undecided"``
+        otherwise. An interval between zero and the margin is ``"not worse"``.
     """
     if comparison.high < 0.0:
         return "better"
-    if comparison.low > 0.0:
-        return "worse"
     if comparison.high < margin * comparison.reference:
         return "not worse"
+    if comparison.low > 0.0:
+        return "worse"
     return "undecided"

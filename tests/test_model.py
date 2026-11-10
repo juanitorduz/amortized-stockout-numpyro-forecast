@@ -151,12 +151,21 @@ def test_simulate_keeps_the_draw_and_series_axes_of_a_given_u() -> None:
     u = np.tile(prior.loc, (num_draws, num_series, 1))
     u[:, 1, 0] = np.log(1_000.0)
     u[:, :, 1] = np.array([1.0, 2.0, 3.0, 4.0])[:, None]
-    draws = simulate(random.PRNGKey(4), _inputs(horizon, num_series), prior=prior, u=u)
+    draws = simulate(random.PRNGKey(4), _inputs(horizon, num_series), u=u)
 
     assert draws["obs"].shape == (num_draws, horizon, num_series)
     assert float(draws["obs"][:, :, 1].mean() / draws["obs"][:, :, 0].mean()) > 300
     by_draw = np.asarray(draws["level"][:, :, 0].mean(axis=1))
     assert np.all(np.diff(by_draw) > 0.5)
+
+
+def test_simulate_takes_either_a_prior_or_u() -> None:
+    prior = base_prior(log_scale=(0.0, 0.1))
+    u = np.tile(prior.loc, (2, 2, 1))
+    with pytest.raises(ValueError, match="either the prior"):
+        simulate(random.PRNGKey(4), _inputs(3, 2), prior=prior, u=u)
+    with pytest.raises(ValueError, match="either the prior"):
+        simulate(random.PRNGKey(4), _inputs(3, 2))
 
 
 def test_simulate_without_u_draws_it_from_the_prior() -> None:

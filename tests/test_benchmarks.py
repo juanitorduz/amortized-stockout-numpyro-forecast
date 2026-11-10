@@ -14,9 +14,11 @@ from scipy.stats import norm
 from src.benchmarks import (
     COVARIATES,
     LightGBMFit,
+    _with_leads,
     chronos_quantiles,
     fit_lightgbm,
     lightgbm_quantiles,
+    load_chronos,
     population_quantiles,
     statsforecast_quantiles,
 )
@@ -25,6 +27,7 @@ from src.data import (
     PANEL_SCHEMA,
     QUANTILE_COLUMNS,
     QUANTILES,
+    Information,
     context_window,
     forecast_window,
     inputs_ahead,
@@ -165,8 +168,8 @@ def test_statsforecast_drops_a_model_whose_interval_has_no_width(
     assert statsforecast_quantiles(context, 5, n_jobs=1).height == 0
 
 
-def _fit(train: pl.DataFrame, k: int) -> LightGBMFit | None:
-    return fit_lightgbm(train, k=k, horizon=10, n_estimators=30, n_jobs=1)
+def _fit(train: pl.DataFrame, k: int, information: Information = "realized") -> LightGBMFit | None:
+    return fit_lightgbm(train, k=k, horizon=10, information=information, n_estimators=30, n_jobs=1)
 
 
 def test_lightgbm_returns_one_valid_row_per_cold_series_and_forecast_day(
@@ -198,17 +201,31 @@ def test_lightgbm_forecast_of_day_10_reads_the_input_of_day_10(
     assert (medians[1.0] > 1.5 * medians[0.2]).all()
 
 
-def test_lightgbm_one_fit_forecasts_under_both_information_sets(
+def test_planned_training_rows_read_the_mean_availability_of_the_days_before() -> None:
+    availability = np.array([[1.0, 0.5, 0.0, 1.0, 0.5, 1.0]])
+    panel = _make_panel(np.ones((1, 6)), availability, n_cold=0)
+    planned = _with_leads(panel, horizon=2, plan_days=2)
+    recorded = _with_leads(panel, horizon=2)
+
+    for column in ("availability_lead0", "availability_lead1"):
+        assert planned[column].to_list() == [None, 1.0, 0.75, 0.25, 0.5, 0.75]
+    assert recorded["availability_lead1"].to_list() == [0.5, 0.0, 1.0, 0.5, 1.0, None]
+    other = [name for name in planned.columns if not name.startswith("availability")]
+    assert planned.select(other).equals(recorded.select(other))
+
+
+def test_lightgbm_trained_on_the_plan_differs_from_the_one_trained_on_the_record(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    train, context, realized = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    train, context, _ = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
     future = forecast_window(stockout_panel.filter(pl.col("split") == "cold"), LATE_ORIGIN, 10)
-    planned = inputs_ahead(context, future, "planned", 1.0)
-    model = _fit(train, 7)
-    forecasts = [lightgbm_quantiles(model, context, ahead) for ahead in (planned, realized)]
+    ahead = inputs_ahead(context, future, "planned", 1.0)
+    forecasts = [
+        lightgbm_quantiles(_fit(train, 7, information), context, ahead)
+        for information in ("planned", "realized")
+    ]
     difference = (forecasts[0]["q50"] - forecasts[1]["q50"]).abs().to_numpy()
     assert np.mean(difference > 1e-6) > 0.5
-    assert lightgbm_quantiles(model, context, planned).equals(forecasts[0])
 
 
 def test_lightgbm_forecasts_differ_between_a_short_and_a_long_context(
@@ -379,7 +396,9 @@ def test_chronos_real_model_forecasts_from_two_days_of_context(
     recast = pl.when(pl.col("unique_id").is_in(["100::7", "100::8"])).then(pl.lit("warm"))
     four_cold = panel.with_columns(recast.otherwise(pl.lit("cold")).alias("split"))
     train, context, ahead = _windows(four_cold, origin, 2, 5)
-    forecast = chronos_quantiles(context, ahead, covariates=True, train=train)
+    forecast = chronos_quantiles(
+        context, ahead, covariates=True, train=train, pipeline=load_chronos()
+    )
     FORECAST_SCHEMA.validate(forecast)
     assert forecast.select("unique_id", "ds").equals(ahead.select("unique_id", "ds"))
     assert (forecast["q95"] > forecast["q05"]).all()

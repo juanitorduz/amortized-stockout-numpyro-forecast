@@ -7,7 +7,7 @@ import pytest
 from jax import random
 
 from src.data import INPUTS
-from src.inference import fit_panel, population_prior
+from src.inference import fit_panel, pooled_parameters, population_draws, population_prior
 from src.model import COORDINATES, DYNAMICS, Prior, base_prior, panel_model, simulate
 
 NUM_DRAWS, NUM_DAYS, NUM_SERIES = 40, 12, 30
@@ -91,6 +91,41 @@ def test_population_prior_with_base_dynamics_resets_only_the_dynamics(
     np.testing.assert_allclose(reset.loc[others], fitted.loc[others])
     np.testing.assert_allclose(
         covariance[np.ix_(others, others)], fitted_covariance[np.ix_(others, others)], atol=1e-4
+    )
+
+
+def test_population_draws_are_rows_of_the_pooled_vectors(
+    posterior: dict[str, np.ndarray], log_scale: np.ndarray
+) -> None:
+    pooled = pooled_parameters(posterior, log_scale, k=4)
+    draws = population_draws(
+        random.PRNGKey(0), posterior, log_scale, k=4, num_draws=50, num_series=3
+    )
+    assert draws.shape == (50, 3, len(COORDINATES) + 1)
+    rows = {row.tobytes() for row in pooled}
+    assert all(draw.tobytes() in rows for draw in draws.reshape(-1, draws.shape[-1]))
+    assert len({draw.tobytes() for draw in draws.reshape(-1, draws.shape[-1])}) > 100
+
+
+def test_population_draws_with_base_dynamics_draw_them_from_the_base_prior(
+    posterior: dict[str, np.ndarray], log_scale: np.ndarray
+) -> None:
+    key = random.PRNGKey(1)
+    fitted = population_draws(key, posterior, log_scale, k=4, num_draws=4_000, num_series=2)
+    reset = population_draws(
+        key, posterior, log_scale, k=4, dynamics="base", num_draws=4_000, num_series=2
+    )
+    base = base_prior()
+    base_index = [COORDINATES.index(name) for name in DYNAMICS]
+    dynamics = [1 + i for i in base_index]
+    others = [i for i in range(fitted.shape[-1]) if i not in dynamics]
+
+    np.testing.assert_array_equal(reset[..., others], fitted[..., others])
+    np.testing.assert_allclose(
+        reset[..., dynamics].mean(axis=(0, 1)), base.loc[base_index], atol=0.05
+    )
+    np.testing.assert_allclose(
+        reset[..., dynamics].std(axis=(0, 1)), np.diag(base.scale_tril)[base_index], rtol=0.05
     )
 
 

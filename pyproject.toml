@@ -63,9 +63,6 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
-[tool.uv]
-default-groups = []
-
 # Chronos-2 runs on CPU in CI: the default Linux wheels of torch pull in the CUDA packages.
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
@@ -111,6 +108,7 @@ known-first-party = ["src"]
 ]
 # KERAS_BACKEND must be set before the first keras import.
 "src/__init__.py" = ["E402"]
+"scripts/run.py" = ["E402"]
 # The jupytext source of the notebook holds one line per markdown paragraph and no module docstring.
 "notebooks/*.py" = ["D100", "E501"]
 "notebooks/*" = [

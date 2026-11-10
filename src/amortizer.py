@@ -131,11 +131,10 @@ def network_inputs(
     if not 1 <= k <= k_max:
         msg = f"a context window needs between 1 and {k_max} days, got {k}"
         raise ValueError(msg)
-    channels = np.concatenate([np.arcsinh(sales)[None], inputs], axis=0)
-    context = np.zeros((num_series, k_max, channels.shape[0]), dtype=np.float32)
-    context[:, k_max - k :] = channels.transpose(2, 1, 0)
-    observed = np.zeros((num_series, k_max), dtype=bool)
-    observed[:, k_max - k :] = True
+    channels = np.concatenate([np.arcsinh(sales)[None], inputs], axis=0).transpose(2, 1, 0)
+    padding = (k_max - k, 0)
+    context = np.pad(channels.astype(np.float32), ((0, 0), padding, (0, 0)))
+    observed = np.pad(np.ones((num_series, k), dtype=bool), ((0, 0), padding))
     return context, observed
 
 
@@ -167,14 +166,15 @@ def simulate_training_set(
     -------
     dict
         ``"theta"`` ``(n, dim)``, ``"context"`` ``(n, k_max, channels)``,
-        ``"observed"`` ``(n, k_max)`` and ``"k"`` ``(n,)``, shuffled.
+        ``"observed"`` ``(n, k_max)`` and ``"k"`` ``(n,)``, in the order of
+        ``k``. BayesFlow shuffles the set at every epoch.
     """
     k_max = max(priors)
     theta: list[np.ndarray] = []
     context: list[np.ndarray] = []
     observed: list[np.ndarray] = []
     lengths: list[np.ndarray] = []
-    key_shuffle, *keys = random.split(rng_key, 1 + len(priors))
+    keys = random.split(rng_key, len(priors))
     for key, (k, prior) in zip(keys, sorted(priors.items()), strict=True):
         key_series, key_simulate = random.split(key)
         series = np.asarray(random.choice(key_series, inputs.shape[-1], (num_per_k,)))
@@ -185,12 +185,11 @@ def simulate_training_set(
         context.append(rows)
         observed.append(mask)
         lengths.append(np.full(num_per_k, k))
-    order = np.asarray(random.permutation(key_shuffle, num_per_k * len(priors)))
     return {
-        "theta": np.concatenate(theta)[order].astype(np.float32),
-        "context": np.concatenate(context)[order],
-        "observed": np.concatenate(observed)[order],
-        "k": np.concatenate(lengths)[order],
+        "theta": np.concatenate(theta).astype(np.float32),
+        "context": np.concatenate(context),
+        "observed": np.concatenate(observed),
+        "k": np.concatenate(lengths),
     }
 
 
@@ -208,6 +207,9 @@ def build_workflow(
     skips the padded rows; the inference network is a coupling flow. Only the
     targets are standardized, so padded rows stay zero.
 
+    Keras warns that the recurrent layers do not support masking. The mask
+    does act: a test checks that the padded rows do not change the draws.
+
     Parameters
     ----------
     seed
@@ -219,7 +221,8 @@ def build_workflow(
     flow_depth
         Number of coupling layers.
     learning_rate
-        Initial learning rate of BayesFlow's default schedule.
+        The rate BayesFlow's default schedule warms up to, from a tenth of it,
+        before its cosine decay.
 
     Returns
     -------
@@ -230,17 +233,24 @@ def build_workflow(
     keras.utils.set_random_seed(seed)
     adapter = (
         bf.Adapter()
-        .convert_dtype("float64", "float32")
         .rename("theta", "inference_variables")
         .rename("context", "summary_variables")
         .rename("observed", "summary_mask")
     )
     summary_network = bf.networks.RecurrentNetwork(
-        summary_dim=summary_dim, hidden_dim=(hidden_dim, hidden_dim), bidirectional=False
+        summary_dim=summary_dim,
+        hidden_dim=(hidden_dim, hidden_dim),
+        recurrent_type="gru",
+        bidirectional=False,
+        time_embed_dim=16,
+        dropout=0.05,
+    )
+    inference_network = bf.networks.CouplingFlow(
+        depth=flow_depth, transform="affine", permutation="random", use_actnorm=True
     )
     return bf.BasicWorkflow(
         adapter=adapter,
-        inference_network=bf.networks.CouplingFlow(depth=flow_depth),
+        inference_network=inference_network,
         summary_network=summary_network,
         standardize="inference_variables",
         initial_learning_rate=learning_rate,
@@ -338,10 +348,7 @@ def forecast_from_draws(
     numpy.ndarray
         Sales draws in sale units, shape ``(draws, horizon, series)``.
     """
-    dim = theta.shape[-1]
-    shape_only = Prior(loc=np.zeros(dim, np.float32), scale_tril=np.eye(dim, dtype=np.float32))
-    draws = simulate(rng_key, inputs, prior=shape_only, u=np.swapaxes(theta, 0, 1))
-    return np.asarray(draws["obs"])
+    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))["obs"])
 
 
 def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, " *batch"]:

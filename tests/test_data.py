@@ -188,13 +188,15 @@ def test_inputs_ahead_realized_keeps_the_recorded_availability(
     assert ahead["availability"].to_list() == future["availability"].to_list()
 
 
-def test_inputs_ahead_planned_is_the_context_mean_of_each_series(
-    panel: pl.DataFrame, origin: date
+@pytest.mark.parametrize("k", [3, 7, 12])
+def test_inputs_ahead_planned_is_the_mean_of_the_last_week_of_the_context(
+    panel: pl.DataFrame, origin: date, k: int
 ) -> None:
-    context = context_window(panel, origin, 6)
+    context = context_window(panel, origin, k)
     ahead = inputs_ahead(context, forecast_window(panel, origin, 5), "planned", 1.0)
+    last_week = context_window(panel, origin, min(k, 7))
     for unique_id in panel["unique_id"].unique():
-        expected = context.filter(pl.col("unique_id") == unique_id)["availability"].mean()
+        expected = last_week.filter(pl.col("unique_id") == unique_id)["availability"].mean()
         planned = ahead.filter(pl.col("unique_id") == unique_id)["availability"]
         assert planned.to_list() == pytest.approx([expected] * 5)
     kept = ["discount_magnitude", "activity_flag", "holiday_flag", "post_launch"]

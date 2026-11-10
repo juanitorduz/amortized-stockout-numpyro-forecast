@@ -127,6 +127,15 @@ def test_a_shifted_score_is_detected(shift: float, expected: str) -> None:
     assert verdict(comparison) == expected
 
 
+def test_the_interval_does_not_depend_on_the_order_of_the_rows() -> None:
+    rng = np.random.default_rng(3)
+    scores = _scores({"a": rng.uniform(1.0, 2.0, 60), "b": rng.uniform(1.0, 2.0, 60)})
+    shuffled = scores.sample(fraction=1.0, shuffle=True, seed=4)
+    assert paired_bootstrap(shuffled, "a", "b", n_resamples=500) == paired_bootstrap(
+        scores, "a", "b", n_resamples=500
+    )
+
+
 def test_only_cells_scored_for_both_methods_are_compared() -> None:
     scores = _scores({"a": np.array([1.0, 1.0, 9.0]), "b": np.array([2.0, 2.0, 2.0])})
     shared = scores.filter(~((pl.col("method") == "b") & (pl.col("unique_id") == "s2")))
@@ -161,8 +170,9 @@ def test_resampling_products_widens_the_interval_when_their_series_move_together
     ("low", "high", "expected"),
     [
         (-0.5, -0.1, "better"),
-        (0.1, 0.5, "worse"),
+        (0.3, 0.5, "worse"),
         (-0.1, 0.1, "not worse"),
+        (0.05, 0.15, "not worse"),
         (-0.1, 0.3, "undecided"),
     ],
 )

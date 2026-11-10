@@ -28,8 +28,9 @@ The package is glue around libraries. Before you write a function, check that no
 - **Integer literals:** write integers with four or more digits with underscore separators (`60_000`).
 - **Runtime type checks:** `src/__init__.py` installs the jaxtyping import hook with beartype, so every function is checked at call time without a decorator. A module is only checked if it is imported inside the `install_import_hook` block: add every new module there.
 - **Optional libraries:** `torch`, `chronos`, `statsforecast`, `mlforecast` and `lightgbm` are imported inside the functions that use them. `import src` must load none of them (CI checks this). LightGBM and torch must not be imported in one process on macOS: they ship two OpenMP runtimes and crash.
-- **Frames:** polars only inside the package. A frame that crosses a function boundary is validated against a `pandera.polars.DataFrameSchema` of `src.data`. Convert to pandas only at the call into a library that needs it.
+- **Frames:** polars only inside the package. A frame is validated against a `pandera.polars.DataFrameSchema` of `src.data` where it is produced and where it is scored: `build_panel` returns a `PANEL_SCHEMA` frame, every forecaster returns a `FORECAST_SCHEMA` frame, and `score_forecasts` validates the forecasts it receives. Convert to pandas only at the call into a library that needs it.
 - **No leaks:** a method receives the context window of a cold series and the inputs of the forecast days, never the sales of the forecast days and never the sales before the context window.
+- **Train on what is served:** a benchmark that is trained on the warm series reads, in its training rows, the inputs a forecast would read under the same information set.
 
 ## Hard requirements
 
@@ -50,12 +51,13 @@ The package is glue around libraries. Before you write a function, check that no
 ## The study protocol
 
 - Every design choice is made at the development origin (`--origin 62`). The final origin (`--origin 76`) is run once, at a commit that freezes the configuration.
+- Every stage records the commit and the configuration it ran with. `score` refuses to write the tables when the stages disagree, so commit before you run a stage whose results you keep.
 - Every number in the notebook and in the README is read from `results/`. After a new run, read the outputs again and correct the prose.
 - Report every method and every claim of the notebook's *Claims* section, whatever the outcome.
 
 ## The notebook
 
-Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Only the executed `.ipynb` is committed.
+Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Only the executed `.ipynb` is committed. `make notebook` executes the committed notebook again from the tables in `results/`.
 
 - One idea per section, in the order a reader needs it. The markdown cell before a figure says what is plotted; the one after says what it shows, with the numbers read from the output.
 - `az.style.use("arviz-darkgrid")`. Legends outside the axes and never below the default font size. Multi-panel figures use `layout="constrained"` and a bold `suptitle`.
@@ -75,9 +77,11 @@ Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert an
 ## Commands
 
 ```bash
-make setup    # uv sync --extra all
-make prek     # ruff, ty and the file checks
-make tests    # pytest in parallel
+make setup                # uv sync --extra all
+make prek                 # ruff, ty and the file checks
+make tests                # pytest in parallel
+make study ORIGIN=62      # every stage of scripts/run.py for one origin
+make notebook             # execute the notebook from results/
 ```
 
-`make help` lists the pipeline stages.
+`make help` lists the targets.

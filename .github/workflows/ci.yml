@@ -33,13 +33,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: make setup
-      - run: uv run pytest -n auto
+      - run: make tests
+      - name: import isolation with the benchmark libraries installed
+        run: make isolation
       - uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
-  # Base leg (no optional extras): importing the package must not pull in the benchmark
-  # libraries, so the core install stays free of torch, numba and lightgbm.
+  # Base leg (no optional extras): the package must import without the benchmark libraries.
   base-import:
     runs-on: ubuntu-latest
     needs: prek
@@ -51,7 +52,6 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --no-default-groups
-      - name: import isolation
-        run: |
-          uv run python -c "import sys, src; leaked=[m for m in ('torch','statsforecast','mlforecast','lightgbm','chronos') if m in sys.modules]; assert not leaked, leaked; print('base import OK')"
+      - run: uv sync
+      - name: import without the extras
+        run: make isolation

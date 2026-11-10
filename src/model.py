@@ -38,7 +38,7 @@ can start on any weekday.
 """
 
 from functools import partial
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -51,7 +51,7 @@ from numpyro.distributions.transforms import ZeroSumTransform, biject_to
 from numpyro.infer import Predictive
 from numpyro.infer.reparam import LocScaleReparam
 from numpyro_forecast import Horizon, innovations, markov_series, predict
-from scipy import stats
+from scipy import special, stats
 
 from src.data import DAYS_PER_WEEK, FEATURES, WEEKDAYS
 
@@ -84,7 +84,7 @@ SCALE = "log_scale"
 _POSITIVE = biject_to(constraints.positive)
 _UNIT_INTERVAL = biject_to(constraints.unit_interval)
 _ZERO_SUM = ZeroSumTransform(transform_ndims=1)
-_NORMAL_90 = 2 * stats.norm.ppf(0.95)
+_NORMAL_95 = stats.norm.ppf(0.95)
 
 
 class Prior(NamedTuple):
@@ -138,29 +138,38 @@ class SeriesParameters(NamedTuple):
     effects: Float[Array, " series features"]
 
 
-def _unconstrained_normal(prior: stats.distributions.rv_frozen, link: str) -> tuple[float, float]:
-    """Mean and scale of the Normal that shares the median and the 90% interval of ``prior``.
+_LINKS = {"identity": np.asarray, "log": np.log, "logit": special.logit}
 
-    The interval is taken after the ``link`` (``"identity"``, ``"log"`` or
-    ``"logit"``), where the model samples the coordinate.
+
+def _unconstrained_normal(
+    prior: stats.distributions.rv_frozen,
+    link: Literal["identity", "log", "logit"],
+    match: Literal["interval", "upper"] = "interval",
+) -> tuple[float, float]:
+    """Mean and scale of a Normal that stands in for ``prior`` after the ``link``.
+
+    The Normal has the median of ``prior`` on the scale where the model samples
+    the coordinate. With ``match="interval"`` it has the width of its central
+    90% interval; with ``match="upper"`` it has its 95% quantile.
     """
-    low, median, high = prior.ppf([0.05, 0.5, 0.95])
-    if link == "log":
-        low, median, high = np.log([low, median, high])
-    elif link == "logit":
-        low, median, high = (np.log(q / (1 - q)) for q in (low, median, high))
-    return float(median), float((high - low) / _NORMAL_90)
+    low, median, high = _LINKS[link](prior.ppf([0.05, 0.5, 0.95]))
+    width = (high - low) / 2 if match == "interval" else high - median
+    return float(median), float(width / _NORMAL_95)
 
 
 def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
     r"""Return the priors of the example as independent Normals in unconstrained space.
 
-    Each coordinate gets the Normal with the median and the central 90% interval
-    of the example's prior on the unconstrained scale. This is exact for the
-    Normal and LogNormal priors and an approximation for the Beta and HalfNormal
-    ones. The initial slope, fixed at zero in the example, gets
-    $\text{Normal}(0, 0.05)$; the weekly coordinates $\text{Normal}(0, 0.2)$ and
-    the regression coefficients $\text{Normal}(0, 0.5)$.
+    Each coordinate gets a Normal with the median of the example's prior on
+    the unconstrained scale. For the Normal and LogNormal priors that Normal is
+    the prior itself. For the two Beta priors it has the width of their central
+    90% interval on the logit scale. For the two HalfNormal priors it has their
+    95% quantile on the log scale: the logarithm of a HalfNormal has a long
+    lower tail, and a Normal with the width of its 90% interval would put the
+    95% quantile of the noise about twice too high. The initial slope, fixed at
+    zero in the example, gets $\text{Normal}(0, 0.05)$; the weekly coordinates
+    $\text{Normal}(0, 0.2)$ and the regression coefficients
+    $\text{Normal}(0, 0.5)$.
 
     Parameters
     ----------
@@ -173,23 +182,31 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
     Prior
         A prior with a diagonal covariance.
     """
-    marginals = [
-        _unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
-        _unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
-        _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-3.0)), "log"),
-        _unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
-        _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-4.0)), "log"),
-        _unconstrained_normal(stats.lognorm(s=0.5, scale=np.exp(1.0)), "log"),
-        _unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
-        _unconstrained_normal(stats.halfnorm(scale=0.5), "log"),
-        _unconstrained_normal(stats.halfnorm(scale=0.2), "log"),
-        *[(0.0, 0.2)] * (DAYS_PER_WEEK - 1),
-        *[(0.0, 0.5)] * len(FEATURES),
-    ]
+    marginals = {
+        "level": _unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
+        "slope": _unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
+        "log_drift_scale": _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-3.0)), "log"),
+        "logit_slope_damping": _unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
+        "log_slope_scale": _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-4.0)), "log"),
+        "log_availability_curvature": _unconstrained_normal(
+            stats.lognorm(s=0.5, scale=np.exp(1.0)), "log"
+        ),
+        "logit_floor": _unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
+        "log_sigma": _unconstrained_normal(stats.halfnorm(scale=0.5), "log", "upper"),
+        "log_noise_loading": _unconstrained_normal(stats.halfnorm(scale=0.2), "log", "upper"),
+    }
+    marginals |= {f"weekly_{d}": (0.0, 0.2) for d in range(DAYS_PER_WEEK - 1)}
+    marginals |= {f"effect_{name}": (0.0, 0.5) for name in FEATURES}
+    ordered = [marginals[name] for name in COORDINATES]
     if log_scale is not None:
-        marginals = [log_scale, *marginals]
-    loc, scale = np.asarray(marginals, dtype=np.float32).T
+        ordered = [log_scale, *ordered]
+    loc, scale = np.asarray(ordered, dtype=np.float32).T
     return Prior(loc=loc, scale_tril=np.diag(scale))
+
+
+def _coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
+    """Return the coordinate of ``u`` with the given name in `COORDINATES`."""
+    return u[..., COORDINATES.index(name)]
 
 
 def unpack(
@@ -212,21 +229,21 @@ def unpack(
     """
     if scale is None:
         scale, u = jnp.exp(u[..., 0]), u[..., 1:]
-    scale = jnp.asarray(scale)
-    weekly_start = len(COORDINATES) - len(FEATURES) - (DAYS_PER_WEEK - 1)
+    weekly = COORDINATES.index("weekly_0")
+    effects = COORDINATES.index(f"effect_{FEATURES[0]}")
     return SeriesParameters(
-        scale=scale,
-        level=u[..., 0],
-        slope=u[..., 1],
-        drift_scale=_POSITIVE(u[..., 2]),
-        slope_damping=_UNIT_INTERVAL(u[..., 3]),
-        slope_scale=_POSITIVE(u[..., 4]),
-        availability_curvature=_POSITIVE(u[..., 5]),
-        floor=_UNIT_INTERVAL(u[..., 6]),
-        sigma=_POSITIVE(u[..., 7]),
-        noise_loading=_POSITIVE(u[..., 8]),
-        weekly=jnp.asarray(_ZERO_SUM(u[..., weekly_start : weekly_start + DAYS_PER_WEEK - 1])),
-        effects=u[..., weekly_start + DAYS_PER_WEEK - 1 :],
+        scale=jnp.asarray(scale),
+        level=_coordinate(u, "level"),
+        slope=_coordinate(u, "slope"),
+        drift_scale=_POSITIVE(_coordinate(u, "log_drift_scale")),
+        slope_damping=_UNIT_INTERVAL(_coordinate(u, "logit_slope_damping")),
+        slope_scale=_POSITIVE(_coordinate(u, "log_slope_scale")),
+        availability_curvature=_POSITIVE(_coordinate(u, "log_availability_curvature")),
+        floor=_UNIT_INTERVAL(_coordinate(u, "logit_floor")),
+        sigma=_POSITIVE(_coordinate(u, "log_sigma")),
+        noise_loading=_POSITIVE(_coordinate(u, "log_noise_loading")),
+        weekly=jnp.asarray(_ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
+        effects=u[..., effects : effects + len(FEATURES)],
     )
 
 
@@ -254,8 +271,8 @@ def end_of_window(
         ``u`` with its state coordinates replaced, same shape.
     """
     state = np.stack([level[..., -1, :], slope[..., -1, :]], axis=-1)
-    first = 1
-    return np.concatenate([u[..., :first], state, u[..., first + len(STATE) :]], axis=-1)
+    log_scale, static = u[..., :1], u[..., 1 + len(STATE) :]
+    return np.concatenate([log_scale, state, static], axis=-1)
 
 
 def availability_factor(
@@ -363,15 +380,15 @@ def simulate(
     rng_key: Array,
     covariates: Float[Array | np.ndarray, " inputs duration series"],
     *,
-    prior: Prior,
+    prior: Prior | None = None,
     u: Float[Array | np.ndarray, " draws series dim"] | None = None,
     num_draws: int = 1,
 ) -> dict[str, Array]:
     """Draw windows of sales from the model with NumPyro's ``Predictive``.
 
-    With ``u`` the windows continue from the given parameters and state: this
-    is the forecast of a series whose ``u`` was inferred elsewhere. Without it
-    ``u`` is drawn from ``prior``: this is a prior predictive draw.
+    With ``prior``, ``u`` is drawn from it: this is a prior predictive draw.
+    With ``u``, the windows continue from the given parameters and state: this
+    is the forecast of a series whose ``u`` was inferred elsewhere.
 
     Parameters
     ----------
@@ -380,11 +397,12 @@ def simulate(
     covariates
         The model inputs of the window, shape ``(input, duration, series)``.
     prior
-        The prior of ``u``, with the log scale as its first coordinate.
+        The prior to draw ``u`` from, with the log scale as its first
+        coordinate.
     u
-        Values of ``u``, shape ``(draws, series, dim)``, or ``None``.
+        Values of ``u``, shape ``(draws, series, dim)``.
     num_draws
-        Number of draws when ``u`` is ``None``.
+        Number of draws from ``prior``.
 
     Returns
     -------
@@ -392,12 +410,24 @@ def simulate(
         The sites of the model with a leading draw axis: ``"u"``
         ``(draws, series, dim)``, and ``"obs"``, ``"level"`` and ``"slope"``
         ``(draws, duration, series)``.
+
+    Raises
+    ------
+    ValueError
+        Unless exactly one of ``prior`` and ``u`` is given.
     """
-    model = partial(panel_model, prior=prior)
-    if u is None:
+    if (prior is None) == (u is None):
+        msg = "pass either the prior to draw u from, or u"
+        raise ValueError(msg)
+    if prior is not None:
+        model = partial(panel_model, prior=prior)
         predictive = Predictive(model, num_samples=num_draws, parallel=True)
     else:
-        predictive = Predictive(model, posterior_samples={"u": jnp.asarray(u)}, parallel=True)
+        given = jnp.asarray(u)
+        dim = given.shape[-1]
+        unused = Prior(loc=np.zeros(dim, np.float32), scale_tril=np.eye(dim, dtype=np.float32))
+        model = partial(panel_model, prior=unused)
+        predictive = Predictive(model, posterior_samples={"u": given}, parallel=True)
     draws = predictive(rng_key, jnp.asarray(covariates))
     return {"u": draws["u"] if u is None else jnp.asarray(u)} | {
         name: draws[name] for name in ("obs", "level", "slope")

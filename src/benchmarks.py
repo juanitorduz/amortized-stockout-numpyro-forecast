@@ -22,12 +22,19 @@ LightGBM and torch must not be loaded in one process on macOS, so
 `fit_lightgbm()` and `chronos_quantiles()` run in separate processes.
 """
 
-from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import polars as pl
 
-from src.data import DAYS_PER_WEEK, FEATURES, FORECAST_SCHEMA, QUANTILE_COLUMNS, QUANTILES
+from src.data import (
+    DAYS_PER_WEEK,
+    FEATURES,
+    FORECAST_SCHEMA,
+    PLAN_WINDOW,
+    QUANTILE_COLUMNS,
+    QUANTILES,
+    Information,
+)
 
 COVARIATES = ("availability", *FEATURES)
 """The inputs of a forecast day that a covariate-aware benchmark reads."""
@@ -43,6 +50,9 @@ MAX_ROLLING_WINDOW = 28
 
 CHRONOS_MODEL = "amazon/chronos-2"
 """The Hugging Face repository of the Chronos-2 weights."""
+
+CHRONOS_REVISION = "29ec3766d36d6f73f0696f85560a422f50e8498c"
+"""The commit of `CHRONOS_MODEL` the study uses."""
 
 _HALF = 0.5
 _MIN_CONTEXT = 3
@@ -168,23 +178,30 @@ def statsforecast_quantiles(
     return _validated(pl.concat(frames))
 
 
-def _with_leads(frame: pl.DataFrame, horizon: int) -> pl.DataFrame:
+def _with_leads(frame: pl.DataFrame, horizon: int, plan_days: int | None = None) -> pl.DataFrame:
     """Give each row the inputs of its own day and of the ``horizon - 1`` days after it.
 
     The column ``<input>_lead<j>`` of the row of day ``t`` is the input of day
     ``t + j`` of the same series. It is null where that day is not in ``frame``.
+
+    With ``plan_days`` every availability lead of the row of day ``t`` is the
+    mean availability of the ``plan_days`` days before ``t``: what a forecast
+    made on day ``t`` reads under planned availability
+    (`src.data.inputs_ahead`).
     """
-    leads = [
-        pl.col(name).shift(-j).over("unique_id").alias(f"{name}_lead{j}")
+    leads = {
+        f"{name}_lead{j}": pl.col(name).shift(-j).over("unique_id")
         for j in range(horizon)
         for name in COVARIATES
-    ]
-    return frame.sort("unique_id", "ds").select("unique_id", "ds", "y", *leads)
+    }
+    if plan_days is not None:
+        plan = pl.col("availability").shift(1).rolling_mean(plan_days, min_samples=1)
+        leads |= {f"availability_lead{j}": plan.over("unique_id") for j in range(horizon)}
+    return frame.sort("unique_id", "ds").select("unique_id", "ds", "y", **leads)
 
 
-@dataclass(frozen=True)
-class LightGBMFit:
-    """The LightGBM quantile models of one context length.
+class LightGBMFit(NamedTuple):
+    """The LightGBM quantile models of one context length and information set.
 
     Attributes
     ----------
@@ -203,6 +220,7 @@ def fit_lightgbm(
     *,
     k: int,
     horizon: int,
+    information: Information,
     n_estimators: int = 100,
     n_jobs: int = 4,
     seed: int = 0,
@@ -223,11 +241,13 @@ def fit_lightgbm(
 
     The model of forecast day ``j`` learns the sales of day ``t + j`` from that
     row. A lead column is null where its day falls after the last day of
-    ``train``; LightGBM treats it as missing. The training rows read the
-    recorded availability of the warm series.
+    ``train``; LightGBM treats it as missing.
 
-    The fit does not depend on the inputs of the forecast days, so one fitted
-    model serves every information set (`lightgbm_quantiles()`).
+    The training rows read the availability a forecast made on day ``t`` would
+    read. Under ``"realized"`` that is the recorded availability of the days
+    ``t`` to ``t + horizon - 1``. Under ``"planned"`` it is the mean
+    availability of the ``min(k, PLAN_WINDOW)`` days before ``t``, the plan of
+    `src.data.inputs_ahead`, so the model is trained on what it is served.
 
     Parameters
     ----------
@@ -237,6 +257,8 @@ def fit_lightgbm(
         Number of context days of the series to forecast.
     horizon
         Number of forecast days.
+    information
+        The information set of the forecasts the model will make.
     n_estimators
         Number of trees of each model.
     n_jobs
@@ -276,7 +298,9 @@ def fit_lightgbm(
         lag_transforms=rolling_mean,
         date_features=["weekday"],
     )
-    forecaster.fit(_with_leads(train, horizon), static_features=[], max_horizon=horizon)
+    plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
+    rows = _with_leads(train, horizon, plan_days)
+    forecaster.fit(rows, static_features=[], max_horizon=horizon)
     return LightGBMFit(forecaster=forecaster, context_days=k)
 
 
@@ -335,13 +359,21 @@ def lightgbm_quantiles(
     return _validated(_quantile_frame(raw, "LightGBM"))
 
 
-def _load_chronos() -> Any:
-    """Load the Chronos-2 pipeline, on MPS where it is available and on the CPU otherwise."""
+def load_chronos() -> Any:
+    """Load the Chronos-2 pipeline at `CHRONOS_REVISION`.
+
+    Returns
+    -------
+    chronos.Chronos2Pipeline
+        The pipeline, on MPS where it is available and on the CPU otherwise.
+    """
     import torch
     from chronos import Chronos2Pipeline
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    return Chronos2Pipeline.from_pretrained(CHRONOS_MODEL, device_map=device)
+    return Chronos2Pipeline.from_pretrained(
+        CHRONOS_MODEL, revision=CHRONOS_REVISION, device_map=device
+    )
 
 
 def _interleave(cold: pl.DataFrame, warm: pl.DataFrame) -> pl.DataFrame:
@@ -363,9 +395,9 @@ def chronos_quantiles(
     context: pl.DataFrame,
     ahead: pl.DataFrame,
     *,
+    pipeline: Any,
     covariates: bool,
     train: pl.DataFrame | None = None,
-    pipeline: Any = None,
     batch_size: int = 100,
 ) -> pl.DataFrame:
     """Forecast with Chronos-2, without training.
@@ -397,14 +429,14 @@ def chronos_quantiles(
     ahead
         The inputs of the forecast days of the same series
         (`src.data.inputs_ahead`). The horizon is its number of dates.
+    pipeline
+        The pipeline of `load_chronos()`, or an object with its ``predict_df``
+        method.
     covariates
         Whether the model reads the inputs.
     train
         The warm series, every day before the forecast origin. Requires
         ``covariates=True``.
-    pipeline
-        An object with the ``predict_df`` method of
-        ``chronos.Chronos2Pipeline``. ``None`` loads ``amazon/chronos-2``.
     batch_size
         Number of time series per batch, where every covariate counts as one
         series. With cross-learning the forecasts depend on it.
@@ -441,8 +473,7 @@ def chronos_quantiles(
         past = _interleave(past, warm.select(past.columns))
         future = pl.concat([future, warm_future.select(future.columns)])
         method = "Chronos-2 + covariates + cross-learning"
-    predictor = _load_chronos() if pipeline is None else pipeline
-    raw = predictor.predict_df(
+    raw = pipeline.predict_df(
         past.to_pandas(),
         future_df=future.to_pandas() if covariates else None,
         prediction_length=ahead["ds"].n_unique(),

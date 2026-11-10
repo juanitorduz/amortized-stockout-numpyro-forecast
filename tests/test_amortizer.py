@@ -93,7 +93,6 @@ def test_training_set_holds_every_context_length_in_one_layout(
     assert sorted(np.unique(simulated["k"]).tolist()) == list(range(1, K_MAX + 1))
     assert np.array_equal(simulated["observed"].sum(axis=1), simulated["k"])
     assert not simulated["context"][~simulated["observed"]].any()
-    assert len(set(simulated["k"][:64].tolist())) > 1
 
 
 def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(

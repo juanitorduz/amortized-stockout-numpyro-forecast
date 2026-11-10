@@ -14,15 +14,21 @@ The study has two origins. Every design choice is made at the development
 origin (day 62). The final origin (day 76) is run once with the frozen
 `Config`. ``lightgbm`` and ``chronos`` must run in separate processes: on macOS
 LightGBM and torch load two OpenMP runtimes and crash each other.
+
+Every stage records the commit and the configuration it ran with. ``score``
+refuses to write the tables if the stages disagree.
 """
+
+import os
+
+os.environ.setdefault("KERAS_BACKEND", "jax")
 
 import argparse
 import json
 import subprocess
-import warnings
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
-from functools import partial
+from functools import partial, reduce
 from itertools import product
 from pathlib import Path
 from time import perf_counter
@@ -34,6 +40,7 @@ import keras
 import numpy as np
 import polars as pl
 from jax import random
+from jaxtyping import Array
 from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
 
@@ -49,9 +56,12 @@ from src.amortizer import (
     train,
 )
 from src.benchmarks import (
+    CHRONOS_MODEL,
+    CHRONOS_REVISION,
     chronos_quantiles,
     fit_lightgbm,
     lightgbm_quantiles,
+    load_chronos,
     population_quantiles,
     statsforecast_quantiles,
 )
@@ -66,14 +76,17 @@ from src.data import (
     to_arrays,
 )
 from src.evaluation import paired_bootstrap, quantile_forecast, score_forecasts, verdict
-from src.inference import Dynamics, fit_panel, pooled_parameters, population_prior
+from src.inference import Dynamics, fit_panel, population_draws, population_prior
 from src.model import Prior, base_prior, end_of_window, panel_model, simulate, unpack
 
 INFORMATION = ("planned", "realized")
 """The two information sets about the availability of the forecast days."""
 
-NOTEBOOK_PRIOR = "notebook"
-"""Label of the SVI refit under the base prior, in the ``dynamics`` column of the results."""
+BASE_PRIOR = "base prior"
+"""Value of the ``dynamics`` column for the SVI refit under the base prior."""
+
+ALL_CONTEXTS = "all"
+"""Value of the ``k`` column of a comparison pooled over the context lengths."""
 
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
@@ -95,7 +108,7 @@ class Config:
     k_max: int = 28
     timing_context: int = 14
     warm_steps: int = 60_000
-    refit_steps: int = 20_000
+    refit_steps: int = 60_000
     posterior_draws: int = 200
     forecast_draws: int = 500
     simulations_per_k: int = 4_096
@@ -126,8 +139,9 @@ CONFIGS = {
 """The settings of the development and of the final origin.
 
 The development origin ran both treatments of the dynamics. The base treatment
-scored better on the primary endpoint and kept its coverage over the horizon,
-so it is the first, reported one, and the only one of the final origin.
+scored better on the primary endpoint and its coverage, pooled over the context
+lengths, stayed between 85% and 95% in every third of the horizon. It is the
+first, reported one, and the only one of the final origin.
 """
 
 
@@ -160,16 +174,125 @@ def load_study(cfg: Config) -> Study:
     )
 
 
+def stream(cfg: Config, stage: str, *job: int) -> Array:
+    """Return the random key of one job of a stage.
+
+    Parameters
+    ----------
+    cfg
+        The configuration. Its ``split_seed`` seeds every key.
+    stage
+        Name of the stage.
+    job
+        The integers that identify the job within the stage.
+
+    Returns
+    -------
+    Array
+        A key that no other job of the study uses.
+    """
+    return reduce(
+        random.fold_in, (list(STAGES).index(stage), *job), random.PRNGKey(cfg.split_seed)
+    )
+
+
 def write_json(path: Path, content: dict) -> None:
     """Write a small JSON table."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(content, indent=2) + "\n")
 
 
+def git(*arguments: str) -> str:
+    """Run a git command in the repository and return its output."""
+    return subprocess.run(  # noqa: S603
+        ["git", *arguments],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def current_commit() -> str:
+    """Return the last commit that changed the code, marked when the code differs from it.
+
+    The code is the package, the scripts and the locked dependencies. A commit
+    that changes only tests, the notebook or the documentation leaves it as is.
+    """
+    code = ("src", "scripts", "pyproject.toml", "uv.lock")
+    changed = git("status", "--porcelain", "--untracked-files=no", "--", *code)
+    return git("log", "-1", "--format=%H", "--", *code) + ("-dirty" if changed else "")
+
+
+def provenance(cfg: Config) -> dict:
+    """Return the configuration and the commit a stage runs with, as JSON stores them."""
+    return json.loads(json.dumps(asdict(cfg))) | {"commit": current_commit()}
+
+
+def stage_seconds(cfg: Config) -> dict[str, float]:
+    """Return the run time of the recorded stages, after checking where they come from.
+
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+
+    Returns
+    -------
+    dict
+        Seconds of every stage that `main()` recorded, ``score`` excluded.
+
+    Raises
+    ------
+    RuntimeError
+        If a stage ran at another commit or with another configuration than
+        the current ones.
+    """
+    expected = provenance(cfg)
+    paths = sorted((cfg.outputs / "stages").glob("*.json"))
+    records = {path.stem: json.loads(path.read_text()) for path in paths if path.stem != "score"}
+    stale = [
+        name
+        for name, record in records.items()
+        if {key: record.get(key) for key in expected} != expected
+    ]
+    if stale:
+        msg = f"the stages {stale} ran at another commit or configuration: run them again"
+        raise RuntimeError(msg)
+    return {name: record["seconds"] for name, record in records.items()}
+
+
+def loss_change(losses: np.ndarray) -> float:
+    """Relative change of the SVI loss over the last 5% of the steps (means of 100 steps)."""
+    return float(losses[-100:].mean() / losses[-(losses.size // 20) :][:100].mean() - 1.0)
+
+
+def horizon_tercile(day: pl.Expr) -> pl.Expr:
+    """Third of a 14-day horizon that a forecast day, counted from zero, falls in."""
+    return pl.when(day < 5).then(1).when(day < 10).then(2).otherwise(3)
+
+
 def cold_windows(
     study: Study, cfg: Config, k: int
-) -> tuple[pl.DataFrame, dict[str, pl.DataFrame], pl.DataFrame]:
-    """Context, inputs ahead under each information set, and the scored forecast window."""
+) -> tuple[pl.DataFrame, dict[str, pl.DataFrame]]:
+    """Cut what a method may see of the cold series.
+
+    Parameters
+    ----------
+    study
+        The panel of the origin.
+    cfg
+        The configuration of the origin.
+    k
+        Number of context days.
+
+    Returns
+    -------
+    context : polars.DataFrame
+        The last ``k`` days of every cold series before the origin.
+    ahead : dict
+        The inputs of the forecast days under each information set, without
+        sales.
+    """
     cold = study.panel.filter(pl.col("split") == "cold")
     context = context_window(cold, study.origin, k)
     future = forecast_window(cold, study.origin, cfg.horizon)
@@ -177,7 +300,7 @@ def cold_windows(
         information: inputs_ahead(context, future, information, study.default_availability)
         for information in INFORMATION
     }
-    return context, ahead, future
+    return context, ahead
 
 
 def label(frame: pl.DataFrame, **columns: str | int) -> pl.DataFrame:
@@ -199,13 +322,9 @@ def load_warm_fit(cfg: Config) -> dict[str, np.ndarray]:
         return {name: stored[name] for name in stored.files}
 
 
-def priors_by_context(
-    cfg: Config, posterior: dict[str, np.ndarray], dynamics: Dynamics
-) -> dict[int, Prior]:
-    """Return the population prior of every context length, zero and the full history included."""
-    lengths = [*range(cfg.k_max + 1), cfg.origin]
-    log_scale = posterior["log_scale"]
-    return {k: population_prior(posterior, log_scale, k=k, dynamics=dynamics) for k in lengths}
+def panel_base_prior(log_scale: np.ndarray) -> Prior:
+    """Return the base prior with the Normal fitted to the log scales of the warm series."""
+    return base_prior(log_scale=(float(log_scale.mean()), float(log_scale.std())))
 
 
 def stage_panel(cfg: Config) -> None:
@@ -249,24 +368,13 @@ def stage_panel(cfg: Config) -> None:
             "planned_availability_without_history": study.default_availability,
         },
     )
-    write_json(cfg.results / "config.json", asdict(cfg) | {"commit": current_commit()})
-
-
-def current_commit() -> str:
-    """Return the commit the stage runs at."""
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
 
 
 def stage_warm(cfg: Config) -> None:
     """Fit the warm panel under the base prior and check its forecast of the warm series."""
     study = load_study(cfg)
     model = partial(panel_model, prior=base_prior(), scale=study.scale)
-    key_fit, key_forecast = random.split(random.PRNGKey(cfg.split_seed))
+    key_fit, key_forecast = random.split(stream(cfg, "warm"))
     fit = fit_panel(
         key_fit,
         model,
@@ -276,12 +384,13 @@ def stage_warm(cfg: Config) -> None:
         num_draws=cfg.posterior_draws,
         batch_size=100,
     )
+    log_scale = np.log(study.scale)
     np.savez_compressed(
         cfg.outputs / "warm_fit.npz",
         u=fit.posterior["u"],
         level=fit.posterior["level"],
         slope=fit.posterior["slope"],
-        log_scale=np.log(study.scale),
+        log_scale=log_scale,
     )
     steps = np.arange(0, cfg.warm_steps, 100)
     pl.DataFrame({"step": steps, "loss": fit.losses[steps]}).write_parquet(
@@ -300,32 +409,33 @@ def stage_warm(cfg: Config) -> None:
         )
     )
     actuals = forecast_window(study.panel, study.origin, cfg.horizon)
-    history = study.panel.filter(pl.col("split") == "warm", pl.col("ds") < study.origin)
     forecasts = pl.concat(
         [
             quantile_forecast(draws, study.warm.unique_id, study.warm_ahead.ds, "panel model"),
-            statsforecast_quantiles(history, cfg.horizon),
+            statsforecast_quantiles(warm_history(study), cfg.horizon),
         ]
     )
-    scores = score_forecasts(forecasts, actuals).group_by("method").agg(pl.col("crps").mean())
+    scores = (
+        score_forecasts(forecasts, actuals)
+        .group_by("method")
+        .agg(pl.col("crps").mean())
+        .sort("crps")
+    )
     write_json(
         cfg.results / "warm.json",
         {
             "seconds": fit.seconds,
             "steps": cfg.warm_steps,
             "final_loss": float(fit.losses[-100:].mean()),
-            "loss_change_over_last_5_percent": float(
-                fit.losses[-100:].mean() / fit.losses[-cfg.warm_steps // 20 :][:100].mean() - 1.0
-            ),
+            "loss_change_over_last_5_percent": loss_change(fit.losses),
             "sample_crps": float(eval_crps(np.clip(draws, 0.0, None), study.warm_ahead.sales)),
             "crps": dict(zip(scores["method"], scores["crps"].round(4), strict=True)),
         },
     )
-    posterior = load_warm_fit(cfg)
-    base = base_prior(log_scale=(float(posterior["log_scale"].mean()), 1.0))
+    base = panel_base_prior(log_scale)
     rows = []
     for dynamics in TREATMENTS:
-        prior = population_prior(posterior, posterior["log_scale"], k=0, dynamics=dynamics)
+        prior = population_prior(fit.posterior, log_scale, k=0, dynamics=dynamics)
         rows.append(
             pl.DataFrame(
                 {
@@ -344,12 +454,28 @@ def stage_warm(cfg: Config) -> None:
 
 
 def recovery_job(cfg: Config, truth: Dynamics) -> pl.DataFrame:
-    """Simulate a warm panel with known parameters and refit it with the recipe of the warm fit."""
+    """Simulate a warm panel with known parameters and refit it as the warm panel was fitted.
+
+    The refit receives the true scale of each simulated series, so the fitted
+    and the true parameters are on the same axis.
+
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+    truth
+        The treatment of the dynamics of the prior the panel is simulated from.
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per simulated series and parameter: the true value and the
+        posterior mean of the refit.
+    """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     truth_prior = population_prior(posterior, posterior["log_scale"], k=cfg.origin, dynamics=truth)
-    seed = cfg.split_seed + 1 + TREATMENTS.index(truth)
-    key_simulate, key_fit = random.split(random.PRNGKey(seed))
+    key_simulate, key_fit = random.split(stream(cfg, "recovery", TREATMENTS.index(truth)))
     draw = simulate(key_simulate, study.warm.inputs, prior=truth_prior)
     u_true = np.asarray(draw["u"][0])
     scale = np.exp(u_true[:, 0])
@@ -407,15 +533,21 @@ def train_job(cfg: Config, dynamics: Dynamics, seed: int) -> dict:
 
 
 def stage_train(cfg: Config) -> None:
-    """Simulate the training sets and train the networks, one process per network."""
+    """Simulate the training sets and train the networks.
+
+    The first network is trained alone, so its wall time is free of contention
+    and is the one the cost comparison uses. The others share the machine,
+    `JAX_WORKERS` at a time. The simulation time includes compilation.
+    """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     summary = {}
     for dynamics in cfg.dynamics:
-        priors = priors_by_context(cfg, posterior, dynamics)
-        priors = {k: priors[k] for k in range(1, cfg.k_max + 1)}
-        seed = cfg.split_seed + 10 + TREATMENTS.index(dynamics)
-        key_train, key_val = random.split(random.PRNGKey(seed))
+        priors = {
+            k: population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
+            for k in range(1, cfg.k_max + 1)
+        }
+        key_train, key_val = random.split(stream(cfg, "train", TREATMENTS.index(dynamics)))
         start = perf_counter()
         training = simulate_training_set(
             key_train, study.warm.inputs, priors, num_per_k=cfg.simulations_per_k
@@ -423,20 +555,31 @@ def stage_train(cfg: Config) -> None:
         held_out = simulate_training_set(
             key_val, study.warm.inputs, priors, num_per_k=cfg.validation_per_k
         )
+        simulation_seconds = perf_counter() - start
+        negative = np.sinh(training["context"][..., 0]) < 0
         summary[dynamics] = {
-            "simulation_seconds": perf_counter() - start,
+            "simulation_seconds": simulation_seconds,
             "simulations": int(training["k"].size),
-            "share_negative_sales": float(
-                (np.sinh(training["context"][..., 0])[training["observed"]] < 0).mean()
-            ),
+            "share_negative_sales": float(negative[training["observed"]].mean()),
+            "share_negative_sales_by_k": {
+                str(k): float(
+                    negative[training["k"] == k][training["observed"][training["k"] == k]].mean()
+                )
+                for k in cfg.contexts
+            },
         }
         stored = {f"train_{name}": values for name, values in training.items()}
         stored |= {f"val_{name}": values for name, values in held_out.items()}
         np.savez_compressed(cfg.outputs / f"simulations_{dynamics}.npz", **stored)  # ty: ignore[invalid-argument-type]
-    jobs = [(dynamics, seed) for dynamics in cfg.dynamics for seed in range(cfg.network_seeds)]
-    histories = Parallel(n_jobs=JAX_WORKERS)(
-        delayed(train_job)(cfg, dynamics, seed) for dynamics, seed in jobs
-    )
+    first, *others = [
+        (dynamics, seed) for dynamics in cfg.dynamics for seed in range(cfg.network_seeds)
+    ]
+    histories = [
+        train_job(cfg, *first),
+        *Parallel(n_jobs=JAX_WORKERS)(
+            delayed(train_job)(cfg, dynamics, seed) for dynamics, seed in others
+        ),
+    ]
     rows = [
         {
             "dynamics": h["dynamics"],
@@ -449,8 +592,7 @@ def stage_train(cfg: Config) -> None:
         for epoch in range(cfg.epochs)
     ]
     pl.DataFrame(rows).write_parquet(cfg.results / "training.parquet")
-    for h in histories:
-        summary[h["dynamics"]][f"training_seconds_seed_{h['seed']}"] = h["seconds"]
+    summary[first[0]]["training_seconds_alone"] = histories[0]["seconds"]
     write_json(cfg.results / "training.json", summary)
 
 
@@ -471,28 +613,65 @@ def simulated_actuals(future: np.ndarray, ids: list[str], days: list[date]) -> p
 
 
 def summarize_predictive(scores: pl.DataFrame, origin: date, **columns: str | int) -> pl.DataFrame:
-    """Aggregate scores by horizon tercile and PIT value: cells, score sum and covered cells."""
+    """Count the scored cells by method, third of the horizon and PIT value.
+
+    Parameters
+    ----------
+    scores
+        The cells of `src.evaluation.score_forecasts`.
+    origin
+        The first forecast day.
+    columns
+        Constant columns that identify the run.
+
+    Returns
+    -------
+    polars.DataFrame
+        Per group the number of cells, the sum of their scores and the number
+        of covered cells.
+    """
+    groups = ["method", "tercile", "pit", "pit_ties"]
     day = (pl.col("ds") - origin).dt.total_days()
-    tercile = pl.when(day < 5).then(1).when(day < 10).then(2).otherwise(3)
     return (
-        scores.with_columns(tercile.alias("tercile"))
-        .group_by("method", "tercile", "pit", "pit_ties")
+        scores.with_columns(horizon_tercile(day).alias("tercile"))
+        .group_by(groups)
         .agg(
             pl.len().alias("cells"),
             pl.col("crps").sum().alias("crps_sum"),
             pl.col("covered").sum().alias("covered"),
         )
         .with_columns([pl.lit(value).alias(name) for name, value in columns.items()])
-        .sort("method", "tercile", "pit", "pit_ties")
+        .sort(groups)
     )
 
 
 def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame]:
-    """Compare the amortized posterior and the SVI refit on simulated series of known truth."""
+    """Check the network of seed 0 on simulated series of known truth and on the real contexts.
+
+    The amortized posterior and the SVI refit are compared on series simulated
+    from the prior. The same simulated contexts, in sets of the size of the
+    cold set, give the distances in summary space that the simulator produces
+    by itself; the distance of the real contexts is read against them.
+
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+    dynamics
+        The treatment of the dynamics of the population prior.
+    k
+        Number of context days.
+
+    Returns
+    -------
+    dict
+        The result tables ``simulated_predictive``, ``simulated_calibration``
+        and ``summary_space``, by name.
+    """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
-    keys = random.split(random.PRNGKey(cfg.split_seed + 100 + k), 5)
+    keys = random.split(stream(cfg, "checks", TREATMENTS.index(dynamics), k), 5)
     series = np.asarray(
         random.choice(keys[0], study.warm.inputs.shape[-1], (cfg.check_simulations,))
     )
@@ -504,9 +683,8 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     actuals = simulated_actuals(windows.future, ids, days)
 
     context, observed = network_inputs(windows.sales, context_inputs, k_max=cfg.k_max)
-    theta = sample_posterior(
-        load_estimator(cfg, dynamics, 0), context, observed, num_draws=cfg.posterior_draws, seed=k
-    )
+    estimator = load_estimator(cfg, dynamics, 0)
+    theta = sample_posterior(estimator, context, observed, num_draws=cfg.posterior_draws, seed=k)
     amortized = forecast_from_draws(keys[2], theta, inputs[:, k:])
 
     model = partial(panel_model, prior=prior)
@@ -561,7 +739,46 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
                 }
             )
         )
-    return {"predictive": predictive, "calibration": pl.concat(rows)}
+
+    with np.load(cfg.outputs / f"simulations_{dynamics}.npz") as stored:
+        same_k = stored["val_k"] == k
+        reference = {name: stored[f"val_{name}"][same_k] for name in ("context", "observed")}
+    real = to_arrays(cold_windows(study, cfg, k)[0])
+    real_context, real_observed = network_inputs(real.sales, real.inputs, k_max=cfg.k_max)
+    sets = [{"context": real_context, "observed": real_observed}]
+    sets += [
+        {
+            "context": context[start : start + cfg.n_cold],
+            "observed": observed[start : start + cfg.n_cold],
+        }
+        for start in range(0, cfg.check_simulations - cfg.n_cold + 1, cfg.n_cold)
+    ]
+    distances = [
+        float(
+            bf.diagnostics.metrics.summary_space_comparison(
+                observed_data=data,
+                reference_data=reference,
+                estimator=estimator,
+                num_null_samples=0,
+            )[0]
+        )
+        for data in sets
+    ]
+    summary_space = pl.DataFrame(
+        {
+            "dynamics": dynamics,
+            "k": k,
+            "distance": distances[0],
+            "simulated_median": float(np.median(distances[1:])),
+            "simulated_max": float(np.max(distances[1:])),
+            "simulated_sets": len(distances) - 1,
+        }
+    )
+    return {
+        "simulated_predictive": predictive,
+        "simulated_calibration": pl.concat(rows),
+        "summary_space": summary_space,
+    }
 
 
 def stage_checks(cfg: Config) -> None:
@@ -570,61 +787,40 @@ def stage_checks(cfg: Config) -> None:
     results = Parallel(n_jobs=JAX_WORKERS)(
         delayed(check_job)(cfg, dynamics, k) for dynamics, k in jobs
     )
-    for name in ("predictive", "calibration"):
-        pl.concat(r[name] for r in results).write_parquet(
-            cfg.results / f"simulated_{name}.parquet"
-        )
-
-    study = load_study(cfg)
-    rows = []
-    for dynamics in cfg.dynamics:
-        with np.load(cfg.outputs / f"simulations_{dynamics}.npz") as stored:
-            simulated = {name: stored[f"val_{name}"] for name in ("context", "observed", "k")}
-        estimator = load_estimator(cfg, dynamics, 0)
-        for k in cfg.contexts:
-            context, _, _ = cold_windows(study, cfg, k)
-            arrays = to_arrays(context)
-            real_context, real_observed = network_inputs(
-                arrays.sales, arrays.inputs, k_max=cfg.k_max
-            )
-            same_k = simulated["k"] == k
-            observed_distance, null = bf.diagnostics.metrics.summary_space_comparison(
-                observed_data={"context": real_context, "observed": real_observed},
-                reference_data={
-                    "context": simulated["context"][same_k],
-                    "observed": simulated["observed"][same_k],
-                },
-                estimator=estimator,
-                num_null_samples=200,
-            )
-            rows.append(
-                {
-                    "dynamics": dynamics,
-                    "k": k,
-                    "distance": float(observed_distance),
-                    "null_q95": float(np.quantile(null, 0.95)),
-                    "null_median": float(np.median(null)),
-                    "share_null_above": float((np.asarray(null) >= observed_distance).mean()),
-                }
-            )
-    pl.DataFrame(rows).write_parquet(cfg.results / "summary_space.parquet")
+    for name in results[0]:
+        pl.concat(r[name] for r in results).write_parquet(cfg.results / f"{name}.parquet")
 
 
 def stage_amortized(cfg: Config) -> None:
-    """Forecast the cold series with the networks, and without history from the prior."""
+    """Forecast the cold series with the networks, and without history from the prior.
+
+    Without history there are two forecasts. ``prior`` runs the model from
+    draws of the Gaussian population prior. ``prior (pooled draws)`` runs it
+    from the pooled posterior vectors of the warm series themselves, with the
+    dynamics coordinates treated as in the population prior. Both information
+    sets share their random numbers.
+    """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
-    frames, timings = [], {}
+    log_scale = posterior["log_scale"]
+    frames = []
     for dynamics in cfg.dynamics:
-        priors = priors_by_context(cfg, posterior, dynamics)
-        key = random.PRNGKey(cfg.split_seed + 20)
-        _, ahead, _ = cold_windows(study, cfg, 0)
-        pooled = pooled_parameters(posterior, posterior["log_scale"], k=0)
-        rows = np.asarray(random.choice(key, pooled.shape[0], (cfg.forecast_draws, cfg.n_cold)))
+        keys = random.split(stream(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
+        prior = population_prior(posterior, log_scale, k=0, dynamics=dynamics)
+        pooled = population_draws(
+            keys[0],
+            posterior,
+            log_scale,
+            k=0,
+            dynamics=dynamics,
+            num_draws=cfg.forecast_draws,
+            num_series=cfg.n_cold,
+        )
+        _, ahead = cold_windows(study, cfg, 0)
         for information in INFORMATION:
             arrays = to_arrays(ahead[information])
             run = {"information": information, "dynamics": dynamics, "k": 0, "seed": 0}
-            gaussian = simulate(key, arrays.inputs, prior=priors[0], num_draws=cfg.forecast_draws)
+            gaussian = simulate(keys[1], arrays.inputs, prior=prior, num_draws=cfg.forecast_draws)
             frames.append(
                 label(
                     quantile_forecast(
@@ -633,7 +829,7 @@ def stage_amortized(cfg: Config) -> None:
                     **run,
                 )
             )
-            empirical = simulate(key, arrays.inputs, prior=priors[0], u=pooled[rows])
+            empirical = simulate(keys[2], arrays.inputs, u=pooled)
             frames.append(
                 label(
                     quantile_forecast(
@@ -649,19 +845,16 @@ def stage_amortized(cfg: Config) -> None:
         for seed in range(cfg.network_seeds):
             estimator = load_estimator(cfg, dynamics, seed)
             for k in cfg.contexts:
-                context, ahead, _ = cold_windows(study, cfg, k)
+                context, ahead = cold_windows(study, cfg, k)
                 arrays = to_arrays(context)
                 network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
-                start = perf_counter()
                 theta = sample_posterior(
                     estimator, network, observed, num_draws=cfg.forecast_draws, seed=seed
                 )
-                seconds_posterior = perf_counter() - start
+                key = reduce(random.fold_in, (seed, k), keys[3])
                 for information in INFORMATION:
                     future = to_arrays(ahead[information])
-                    start = perf_counter()
                     draws = forecast_from_draws(key, theta, future.inputs)
-                    seconds_forecast = perf_counter() - start
                     frames.append(
                         label(
                             quantile_forecast(draws, future.unique_id, future.ds, "amortized"),
@@ -671,29 +864,83 @@ def stage_amortized(cfg: Config) -> None:
                             seed=seed,
                         )
                     )
-                timings[f"{dynamics}/seed_{seed}/k_{k}"] = {
-                    "posterior_seconds": seconds_posterior,
-                    "forecast_seconds": seconds_forecast,
-                }
     write_forecasts(cfg, "amortized", frames)
-    write_json(cfg.results / "timings_amortized.json", timings)
+
+
+def refit_seconds(
+    key: Array,
+    model: partial,
+    context: PanelArrays,
+    inputs: np.ndarray,
+    *,
+    num_steps: int,
+    num_draws: int,
+) -> float:
+    """Wall time of one SVI refit of context windows and of its forecast.
+
+    Parameters
+    ----------
+    key
+        Random key of the refit.
+    model
+        The panel model with its prior bound.
+    context
+        The context windows.
+    inputs
+        The inputs of the context and of the forecast days, concatenated.
+    num_steps
+        Number of SVI steps.
+    num_draws
+        Number of posterior draws.
+
+    Returns
+    -------
+    float
+        Seconds from the start of the fit to the forecast draws on the host.
+    """
+    key_fit, key_forecast = random.split(key)
+    start = perf_counter()
+    fit = fit_panel(
+        key_fit,
+        model,
+        context.inputs,
+        context.sales,
+        num_steps=num_steps,
+        num_draws=num_draws,
+        batch_size=100,
+    )
+    np.asarray(
+        forecast(
+            key_forecast,
+            model,
+            fit.posterior,
+            jnp.asarray(context.sales),
+            jnp.asarray(inputs),
+            batch_size=100,
+        )
+    )
+    return perf_counter() - start
 
 
 def stage_timing(cfg: Config) -> None:
     """Time the two inference routes alone, for one new series and for all cold series.
 
-    Each route runs twice per batch size and the second run is kept, so the
-    amortized time excludes compilation. An SVI refit compiles again for every
-    new batch shape, so its time includes compilation, as it would in use.
+    Each route runs twice per batch size, and both runs are stored. The second
+    amortized run reuses the compiled network and forecast. `fit_panel`
+    compiles its program on every call, so a second refit is not faster than
+    the first: its time is what a refit costs in use. A refit of 100 steps
+    measures that fixed cost, compilation and the draws from the guide, with
+    almost no optimization.
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     dynamics, k = cfg.dynamics[0], cfg.timing_context
     prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
+    model = partial(panel_model, prior=prior)
     estimator = load_estimator(cfg, dynamics, 0)
-    context, ahead, _ = cold_windows(study, cfg, k)
+    context, ahead = cold_windows(study, cfg, k)
     series = context["unique_id"].unique().sort()
-    key = random.PRNGKey(cfg.split_seed + 30)
+    key_forecast, key_refit = random.split(stream(cfg, "timing"))
     timings = {}
     for size in (1, series.len()):
         chosen = series.head(size).to_list()
@@ -701,36 +948,33 @@ def stage_timing(cfg: Config) -> None:
         future = to_arrays(ahead["planned"].filter(pl.col("unique_id").is_in(chosen)))
         network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
         inputs = np.concatenate([arrays.inputs, future.inputs], axis=1)
-        model = partial(panel_model, prior=prior)
+        seconds = {"amortized": [], "svi": []}
         for _ in range(2):
             start = perf_counter()
             theta = sample_posterior(
                 estimator, network, observed, num_draws=cfg.forecast_draws, seed=0
             )
-            forecast_from_draws(key, theta, future.inputs)
-            amortized_seconds = perf_counter() - start
-            start = perf_counter()
-            fit = fit_panel(
-                key,
-                model,
-                arrays.inputs,
-                arrays.sales,
-                num_steps=cfg.refit_steps,
-                num_draws=cfg.forecast_draws,
-                batch_size=100,
-            )
-            np.asarray(
-                forecast(
-                    key,
+            forecast_from_draws(key_forecast, theta, future.inputs)
+            seconds["amortized"].append(perf_counter() - start)
+            seconds["svi"].append(
+                refit_seconds(
+                    key_refit,
                     model,
-                    fit.posterior,
-                    jnp.asarray(arrays.sales),
-                    jnp.asarray(inputs),
-                    batch_size=100,
+                    arrays,
+                    inputs,
+                    num_steps=cfg.refit_steps,
+                    num_draws=cfg.forecast_draws,
                 )
             )
-            svi_seconds = perf_counter() - start
-        timings[f"{size}_series"] = {"amortized": amortized_seconds, "svi": svi_seconds}
+        timings[f"{size}_series"] = {
+            "amortized_first": seconds["amortized"][0],
+            "amortized": seconds["amortized"][1],
+            "svi_first": seconds["svi"][0],
+            "svi": seconds["svi"][1],
+            "svi_fixed": refit_seconds(
+                key_refit, model, arrays, inputs, num_steps=100, num_draws=cfg.forecast_draws
+            ),
+        }
     write_json(cfg.results / "timings.json", timings)
 
 
@@ -739,21 +983,38 @@ def refit_job(
 ) -> tuple[list[pl.DataFrame], dict]:
     """Refit the cold series on their context windows with SVI and forecast them.
 
-    ``dynamics`` is a treatment of the dynamics of the population prior, or
-    ``None`` for the base prior with the scale of the warm series.
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+    dynamics
+        A treatment of the dynamics of the population prior, or ``None`` for
+        the base prior with the scale prior of the warm series.
+    k
+        Number of context days.
+    seed
+        Index of the repetition.
+
+    Returns
+    -------
+    frames : list
+        The labeled forecasts under each information set.
+    fit : dict
+        The wall time, the final loss and its change over the last 5% of the
+        steps, under the name of the job.
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     log_scale = posterior["log_scale"]
     if dynamics is None:
-        prior = base_prior(log_scale=(float(log_scale.mean()), float(log_scale.std())))
+        prior, prior_name, prior_index = panel_base_prior(log_scale), BASE_PRIOR, len(TREATMENTS)
     else:
         prior = population_prior(posterior, log_scale, k=k, dynamics=dynamics)
-    prior_name = NOTEBOOK_PRIOR if dynamics is None else dynamics
-    context, ahead, _ = cold_windows(study, cfg, k)
+        prior_name, prior_index = dynamics, TREATMENTS.index(dynamics)
+    context, ahead = cold_windows(study, cfg, k)
     arrays = to_arrays(context)
     model = partial(panel_model, prior=prior)
-    key_fit, key_forecast = random.split(random.PRNGKey(cfg.split_seed + 1_000 * seed + k))
+    key_fit, key_forecast = random.split(stream(cfg, "refit", prior_index, k, seed))
     fit = fit_panel(
         key_fit,
         model,
@@ -786,8 +1047,15 @@ def refit_job(
                 seed=seed,
             )
         )
-    timing = {"seconds": fit.seconds, "final_loss": float(fit.losses[-100:].mean())}
-    return frames, {f"{prior_name}/seed_{seed}/k_{k}": timing}
+    record = {
+        "prior": prior_name,
+        "k": k,
+        "seed": seed,
+        "seconds": fit.seconds,
+        "final_loss": float(fit.losses[-100:].mean()),
+        "loss_change_over_last_5_percent": loss_change(fit.losses),
+    }
+    return frames, record
 
 
 def stage_refit(cfg: Config) -> None:
@@ -801,16 +1069,7 @@ def stage_refit(cfg: Config) -> None:
         delayed(refit_job)(cfg, dynamics, k, seed) for dynamics, k, seed in jobs
     )
     write_forecasts(cfg, "svi", [frame for frames, _ in results for frame in frames])
-    timings = {}
-    for _, timing in results:
-        timings |= timing
-    write_json(cfg.results / "timings_svi.json", timings)
-
-
-def benchmark_windows(study: Study, cfg: Config) -> list[tuple[int, pl.DataFrame, dict]]:
-    """Return the context and the inputs ahead of every context length and of the full history."""
-    lengths = [0, *cfg.contexts, cfg.origin]
-    return [(k, *cold_windows(study, cfg, k)[:2]) for k in lengths]
+    pl.DataFrame([record for _, record in results]).write_parquet(cfg.results / "refits.parquet")
 
 
 def warm_history(study: Study) -> pl.DataFrame:
@@ -822,52 +1081,50 @@ def stage_nixtla(cfg: Config) -> None:
     """Forecast with the local Nixtla models and the no-history population reference."""
     study = load_study(cfg)
     frames = []
-    for k, context, ahead in benchmark_windows(study, cfg):
+    for k in (0, *cfg.contexts, cfg.origin):
+        context, ahead = cold_windows(study, cfg, k)
         common = {"dynamics": "none", "k": k, "seed": 0}
-        local = statsforecast_quantiles(context, cfg.horizon)
-        population = population_quantiles(warm_history(study), ahead["realized"])
-        for information in INFORMATION:
-            if not local.is_empty():
-                frames.append(label(local, information=information, **common))
-            if k == 0:
-                frames.append(label(population, information=information, **common))
+        if k == 0:
+            forecasts = population_quantiles(warm_history(study), ahead["realized"])
+        else:
+            forecasts = statsforecast_quantiles(context, cfg.horizon)
+        frames += [
+            label(forecasts, information=information, **common) for information in INFORMATION
+        ]
     write_forecasts(cfg, "nixtla", frames)
 
 
 def stage_lightgbm(cfg: Config) -> None:
-    """Forecast with the pooled LightGBM model. Run in its own process."""
+    """Forecast with the pooled LightGBM models. Run in its own process.
+
+    One model is fitted per context length and information set. There is no
+    forecast without history, which mlforecast cannot give, and none from the
+    full history: the sales features end at 28 days, so that forecast would
+    repeat the one from 28 days.
+    """
     study = load_study(cfg)
-    frames, timings = [], {}
-    for k, context, ahead in benchmark_windows(study, cfg):
-        start = perf_counter()
-        model = fit_lightgbm(warm_history(study), k=k, horizon=cfg.horizon)
-        for information in INFORMATION:
-            frame = lightgbm_quantiles(model, context, ahead[information])
-            if not frame.is_empty():
-                frames.append(label(frame, information=information, dynamics="none", k=k, seed=0))
-        timings[f"k_{k}"] = perf_counter() - start
+    frames = []
+    for k, information in product(cfg.contexts, INFORMATION):
+        context, ahead = cold_windows(study, cfg, k)
+        model = fit_lightgbm(
+            warm_history(study), k=k, horizon=cfg.horizon, information=information
+        )
+        forecasts = lightgbm_quantiles(model, context, ahead[information])
+        frames.append(label(forecasts, information=information, dynamics="none", k=k, seed=0))
     write_forecasts(cfg, "lightgbm", frames)
-    write_json(cfg.results / "timings_lightgbm.json", timings)
 
 
 def stage_chronos(cfg: Config) -> None:
     """Forecast with Chronos-2. Run in its own process."""
-    from chronos import Chronos2Pipeline
-    from torch.backends import mps
-
     study = load_study(cfg)
-    pipeline = Chronos2Pipeline.from_pretrained(
-        "amazon/chronos-2", device_map="mps" if mps.is_available() else "cpu"
-    )
-    frames, timings = [], {}
-    for k, context, ahead in benchmark_windows(study, cfg):
-        if k == 0:
-            continue
+    pipeline = load_chronos()
+    frames = []
+    for k in (*cfg.contexts, cfg.origin):
+        context, ahead = cold_windows(study, cfg, k)
         common = {"dynamics": "none", "k": k, "seed": 0}
         plain = chronos_quantiles(context, ahead["realized"], covariates=False, pipeline=pipeline)
         for information in INFORMATION:
             frames.append(label(plain, information=information, **common))
-            start = perf_counter()
             frames.append(
                 label(
                     chronos_quantiles(
@@ -877,7 +1134,6 @@ def stage_chronos(cfg: Config) -> None:
                     **common,
                 )
             )
-            timings[f"{information}/k_{k}"] = perf_counter() - start
             frames.append(
                 label(
                     chronos_quantiles(
@@ -892,7 +1148,14 @@ def stage_chronos(cfg: Config) -> None:
                 )
             )
     write_forecasts(cfg, "chronos", frames)
-    write_json(cfg.results / "timings_chronos.json", timings)
+    write_json(
+        cfg.results / "chronos.json",
+        {
+            "model": CHRONOS_MODEL,
+            "revision": CHRONOS_REVISION,
+            "device": str(pipeline.model.device),
+        },
+    )
 
 
 RUN = ["information", "dynamics", "method", "k", "seed"]
@@ -901,6 +1164,7 @@ RUN = ["information", "dynamics", "method", "k", "seed"]
 
 def stage_score(cfg: Config) -> None:
     """Score every stored forecast and write the tables the notebook loads."""
+    seconds = stage_seconds(cfg)
     study = load_study(cfg)
     actuals = forecast_window(study.panel, study.origin, cfg.horizon).filter(
         pl.col("split") == "cold"
@@ -909,16 +1173,13 @@ def stage_score(cfg: Config) -> None:
         [pl.read_parquet(path) for path in sorted((cfg.outputs / "forecasts").glob("*.parquet"))],
         how="diagonal_relaxed",
     )
+    names = [c for c in RUN if c != "method"]
     scored = []
-    for run, frame in forecasts.group_by([c for c in RUN if c != "method"]):
+    for run, frame in forecasts.group_by(names):
         scores = score_forecasts(frame.select(list(FORECAST_SCHEMA.columns)), actuals)
-        names = [c for c in RUN if c != "method"]
         scored.append(
             scores.with_columns([pl.lit(v).alias(n) for n, v in zip(names, run, strict=True)])
         )
-    cells = pl.concat(scored).join(
-        actuals.select("unique_id", "ds", "product_id", "availability"), on=["unique_id", "ds"]
-    )
     day = (pl.col("ds") - study.origin).dt.total_days()
     stratum = (
         pl.when(pl.col("availability") >= 0.9)
@@ -927,35 +1188,42 @@ def stage_score(cfg: Config) -> None:
         .then(pl.lit("partial"))
         .otherwise(pl.lit("below half"))
     )
-    cells = cells.with_columns((day + 1).alias("horizon_day"), stratum.alias("stratum"))
+    cells = (
+        pl.concat(scored)
+        .join(
+            actuals.select("unique_id", "ds", "product_id", "availability"),
+            on=["unique_id", "ds"],
+        )
+        .with_columns(horizon_tercile(day).alias("tercile"), stratum.alias("stratum"))
+        .sort([*RUN, "unique_id", "ds"])
+    )
 
-    series = cells.group_by([*RUN, "unique_id", "product_id"]).agg(pl.col("crps").mean())
-    series.sort([*RUN, "unique_id"]).write_parquet(cfg.results / "scores_series.parquet")
-    daily = cells.group_by([*RUN, "horizon_day", "stratum", "pit", "pit_ties"]).agg(
+    by_series = [*RUN, "unique_id", "product_id"]
+    series = cells.group_by(by_series, maintain_order=True).agg(pl.col("crps").mean())
+    series.write_parquet(cfg.results / "scores_series.parquet")
+    by_tercile = [*RUN, "tercile", "stratum", "pit", "pit_ties"]
+    cells.group_by(by_tercile).agg(
         pl.len().alias("cells"),
         pl.col("crps").sum().alias("crps_sum"),
         pl.col("covered").sum().alias("covered"),
-    )
-    daily.sort([*RUN, "horizon_day", "stratum", "pit", "pit_ties"]).write_parquet(
-        cfg.results / "scores_daily.parquet"
-    )
+    ).sort(by_tercile).write_parquet(cfg.results / "scores_horizon.parquet")
 
     primary = cfg.dynamics[0]
     mean_over_seeds = (
-        series.filter(pl.col("dynamics").is_in([primary, "none", NOTEBOOK_PRIOR]))
+        series.filter(pl.col("dynamics").is_in([primary, "none", BASE_PRIOR]))
         .with_columns(
-            pl.when(pl.col("dynamics") == NOTEBOOK_PRIOR)
+            pl.when(pl.col("dynamics") == BASE_PRIOR)
             .then(pl.col("method") + " (base prior)")
             .otherwise(pl.col("method"))
             .alias("method")
         )
-        .group_by("information", "method", "k", "unique_id", "product_id")
+        .group_by(["information", "method", "k", "unique_id", "product_id"], maintain_order=True)
         .agg(pl.col("crps").mean())
     )
     comparisons = []
     for information in INFORMATION:
         scores = mean_over_seeds.filter(pl.col("information") == information)
-        subsets = {"3 to 28": scores.filter(pl.col("k").is_in(cfg.contexts))} | {
+        subsets = {ALL_CONTEXTS: scores.filter(pl.col("k").is_in(cfg.contexts))} | {
             str(k): scores.filter(pl.col("k") == k) for k in cfg.contexts
         }
         for subset, frame in subsets.items():
@@ -997,12 +1265,15 @@ def stage_score(cfg: Config) -> None:
     examples = study.panel.filter(pl.col("split") == "cold")["unique_id"].unique().sort().head(6)
     forecasts.filter(
         pl.col("unique_id").is_in(examples.to_list()),
+        pl.col("information") == "planned",
         pl.col("dynamics").is_in([primary, "none"]),
+        pl.col("k").is_in(cfg.contexts),
         pl.col("seed") == 0,
     ).write_parquet(cfg.results / "forecast_examples.parquet")
     study.panel.filter(pl.col("unique_id").is_in(examples.to_list())).write_parquet(
         cfg.results / "example_series.parquet"
     )
+    write_json(cfg.results / "config.json", provenance(cfg) | {"stage_seconds": seconds})
 
 
 STAGES = {
@@ -1022,18 +1293,18 @@ STAGES = {
 
 
 def main() -> None:
-    """Parse the command line and run one stage."""
+    """Parse the command line, run one stage and record where it came from."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("stage", choices=STAGES)
     parser.add_argument("--origin", type=int, choices=CONFIGS, required=True)
     arguments = parser.parse_args()
-    warnings.filterwarnings("ignore", message="Layer 'recurrent_network'", category=UserWarning)
     cfg = CONFIGS[arguments.origin]
     cfg.results.mkdir(parents=True, exist_ok=True)
     start = perf_counter()
     STAGES[arguments.stage](cfg)
     write_json(
-        cfg.results / f"seconds_{arguments.stage}.json", {"seconds": perf_counter() - start}
+        cfg.outputs / "stages" / f"{arguments.stage}.json",
+        provenance(cfg) | {"seconds": perf_counter() - start},
     )
 
 

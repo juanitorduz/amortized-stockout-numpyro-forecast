@@ -1,4 +1,4 @@
-.PHONY: help setup tests prek study notebook
+.PHONY: help setup tests isolation prek study notebook
 
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -6,8 +6,11 @@ help:
 setup: ## install the package with every extra
 	uv sync --extra all
 
-tests: ## run the tests in parallel
-	uv run pytest -n auto
+tests: ## run the tests in parallel, one worker per test file
+	uv run pytest -n auto --dist loadfile
+
+isolation: ## check that importing the package loads no benchmark library
+	uv run python -c "import sys, src; leaked = [m for m in ('torch', 'statsforecast', 'mlforecast', 'lightgbm', 'chronos') if m in sys.modules]; assert not leaked, leaked"
 
 prek: ## ruff, ty and the file checks
 	uv run prek run --all-files
