@@ -13,6 +13,7 @@ from scipy.stats import norm
 
 from src.benchmarks import (
     COVARIATES,
+    LightGBMFit,
     chronos_quantiles,
     fit_lightgbm,
     lightgbm_quantiles,
@@ -164,7 +165,7 @@ def test_statsforecast_drops_a_model_whose_interval_has_no_width(
     assert statsforecast_quantiles(context, 5, n_jobs=1).height == 0
 
 
-def _fit(train: pl.DataFrame, k: int) -> object:
+def _fit(train: pl.DataFrame, k: int) -> LightGBMFit | None:
     return fit_lightgbm(train, k=k, horizon=10, n_estimators=30, n_jobs=1)
 
 

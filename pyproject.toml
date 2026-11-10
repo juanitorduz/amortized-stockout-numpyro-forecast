@@ -44,6 +44,7 @@ dev = [
     "ipykernel>=6.29",
     "jupytext>=1.16",
     "matplotlib>=3.8",
+    "nbconvert>=7.16",
     "prek>=0.4.5",
     "pytest-cov>=5.0",
     "pytest-xdist",
@@ -110,8 +111,8 @@ known-first-party = ["src"]
 ]
 # KERAS_BACKEND must be set before the first keras import.
 "src/__init__.py" = ["E402"]
-# The jupytext source of the notebook holds one line per markdown paragraph.
-"notebooks/*.py" = ["E501"]
+# The jupytext source of the notebook holds one line per markdown paragraph and no module docstring.
+"notebooks/*.py" = ["D100", "E501"]
 "notebooks/*" = [
     "B018",
     "D103",
@@ -158,15 +159,10 @@ exclude_lines = [
 [tool.ty.environment]
 python-version = "3.14"
 
-# numpyro 0.22 annotates `numpyro.sample`/`numpyro.deterministic` as returning
-# `jax.typing.ArrayLike` (a union with Python scalars). The package and tests narrow with
-# `jnp.asarray(...)`; the notebook is prose-first, so the four rules that union triggers
-# are ignored there instead (nothing else is).
+# In the notebook, polars scalars (`Series.max()`) have a wide union type and plot styles
+# are passed to matplotlib as `**dict`. The one rule those two trigger is ignored there.
 [[tool.ty.overrides]]
 include = ["notebooks/**"]
 
 [tool.ty.overrides.rules]
-not-subscriptable = "ignore"
 invalid-argument-type = "ignore"
-invalid-return-type = "ignore"
-unresolved-attribute = "ignore"

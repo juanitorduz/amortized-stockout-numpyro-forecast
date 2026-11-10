@@ -22,7 +22,7 @@ LightGBM and torch must not be loaded in one process on macOS, so
 `fit_lightgbm()` and `chronos_quantiles()` run in separate processes.
 """
 
-from operator import attrgetter
+from dataclasses import dataclass
 from typing import Any, cast
 
 import polars as pl
@@ -182,6 +182,22 @@ def _with_leads(frame: pl.DataFrame, horizon: int) -> pl.DataFrame:
     return frame.sort("unique_id", "ds").select("unique_id", "ds", "y", *leads)
 
 
+@dataclass(frozen=True)
+class LightGBMFit:
+    """The LightGBM quantile models of one context length.
+
+    Attributes
+    ----------
+    forecaster
+        The fitted ``mlforecast.MLForecast``.
+    context_days
+        Number of context days the sales features were built for.
+    """
+
+    forecaster: Any
+    context_days: int
+
+
 def fit_lightgbm(
     train: pl.DataFrame,
     *,
@@ -190,7 +206,7 @@ def fit_lightgbm(
     n_estimators: int = 100,
     n_jobs: int = 4,
     seed: int = 0,
-) -> object:
+) -> LightGBMFit | None:
     """Fit LightGBM quantile models on the warm series through mlforecast.
 
     The forecast is direct: mlforecast fits one model per quantile level and
@@ -230,11 +246,9 @@ def fit_lightgbm(
 
     Returns
     -------
-    object
-        The fitted ``mlforecast.MLForecast``, with the attribute
-        ``context_days`` set to ``k``. ``None`` for ``k = 0``: mlforecast
-        forecasts a new series from rows of that series and cannot forecast
-        one without rows.
+    LightGBMFit or None
+        The fitted models. ``None`` for ``k = 0``: mlforecast forecasts a new
+        series from rows of that series and cannot forecast one without rows.
     """
     if k == 0:
         return None
@@ -263,12 +277,11 @@ def fit_lightgbm(
         date_features=["weekday"],
     )
     forecaster.fit(_with_leads(train, horizon), static_features=[], max_horizon=horizon)
-    forecaster.context_days = k
-    return forecaster
+    return LightGBMFit(forecaster=forecaster, context_days=k)
 
 
 def lightgbm_quantiles(
-    model: object | None, context: pl.DataFrame, ahead: pl.DataFrame
+    model: LightGBMFit | None, context: pl.DataFrame, ahead: pl.DataFrame
 ) -> pl.DataFrame:
     """Forecast with the LightGBM quantile models of `fit_lightgbm()`.
 
@@ -304,9 +317,8 @@ def lightgbm_quantiles(
     _check_ahead(ahead)
     if model is None or context.height == 0:
         return _empty_forecast()
-    forecaster: Any = model
     k, horizon = context["ds"].n_unique(), ahead["ds"].n_unique()
-    fitted = (forecaster.context_days, forecaster.ts.max_horizon)
+    fitted = (model.context_days, model.forecaster.ts.max_horizon)
     if (k, horizon) != fitted:
         msg = (
             f"the model was fitted for {fitted[0]} context days and {fitted[1]} forecast days, "
@@ -315,7 +327,7 @@ def lightgbm_quantiles(
         raise ValueError(msg)
     origin = ahead.select(pl.col("ds").min()).item()
     cold = _with_leads(pl.concat([context, ahead]), horizon)
-    raw = forecaster.predict(
+    raw = model.forecaster.predict(
         h=horizon,
         new_df=cold.filter(pl.col("ds") < origin),
         X_df=cold.filter(pl.col("ds") == origin).drop("y"),
@@ -353,7 +365,7 @@ def chronos_quantiles(
     *,
     covariates: bool,
     train: pl.DataFrame | None = None,
-    pipeline: object | None = None,
+    pipeline: Any = None,
     batch_size: int = 100,
 ) -> pl.DataFrame:
     """Forecast with Chronos-2, without training.
@@ -429,8 +441,8 @@ def chronos_quantiles(
         past = _interleave(past, warm.select(past.columns))
         future = pl.concat([future, warm_future.select(future.columns)])
         method = "Chronos-2 + covariates + cross-learning"
-    predict_df = attrgetter("predict_df")(_load_chronos() if pipeline is None else pipeline)
-    raw = predict_df(
+    predictor = _load_chronos() if pipeline is None else pipeline
+    raw = predictor.predict_df(
         past.to_pandas(),
         future_df=future.to_pandas() if covariates else None,
         prediction_length=ahead["ds"].n_unique(),

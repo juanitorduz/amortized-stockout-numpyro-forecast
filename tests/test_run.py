@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -24,6 +25,46 @@ def run() -> ModuleType:
     sys.modules["run"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def test_no_method_input_depends_on_hidden_sales(
+    run: ModuleType,
+    panel: pl.DataFrame,
+    origin: date,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sales of the forecast days, and cold sales before the context, reach no method."""
+    cfg = run.Config(
+        origin=20, dynamics=("base",), network_seeds=1, svi_seeds=1, n_cold=2, horizon=5
+    )
+    monkeypatch.chdir(tmp_path)
+    cfg.outputs.mkdir(parents=True)
+    k = 4
+    cold = pl.col("split") == "cold"
+    ahead_of_origin = pl.col("ds") >= origin
+    before_context = pl.col("ds") < origin - timedelta(days=k)
+    hidden = ahead_of_origin | (cold & before_context)
+    scrambled = panel.with_columns(
+        pl.when(hidden).then(pl.col("y") * 7.0 + 3.0).otherwise(pl.col("y")).alias("y")
+    )
+
+    inputs = []
+    for frame in (panel, scrambled):
+        frame.write_parquet(cfg.outputs / "panel.parquet")
+        study = run.load_study(cfg)
+        context, ahead, _ = run.cold_windows(study, cfg, k)
+        inputs.append((study, context, ahead, run.warm_history(study)))
+    (study, context, ahead, warm), (other, other_context, other_ahead, other_warm) = inputs
+
+    assert context.equals(other_context)
+    assert all(ahead[name].equals(other_ahead[name]) for name in ahead)
+    assert warm.equals(other_warm)
+    assert set(warm["split"]) == {"warm"}
+    assert warm["ds"].max() < origin
+    np.testing.assert_array_equal(study.warm.sales, other.warm.sales)
+    np.testing.assert_array_equal(study.scale, other.scale)
+    assert study.default_availability == other.default_availability
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +95,7 @@ def results(run: ModuleType, tmp_path_factory: pytest.TempPathFactory) -> Path:
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(tmp_path_factory.mktemp("study"))
         patch.setattr(run, "load_raw", make_raw(n_series=12, n_days=30).lazy)
-        patch.setattr(run, "current_commit", "generated panel".strip)
+        patch.setattr(run, "current_commit", lambda: "none")
         patch.setattr(run, "JAX_WORKERS", 1)
         for stage in (*STAGES, "score"):
             run.STAGES[stage](cfg)

@@ -78,6 +78,14 @@ def test_coverage_and_pit_count_the_levels_below_the_sales(
     assert (scores["covered"].item(), scores["pit"].item()) == (covered, pit)
 
 
+def test_sales_at_zero_tie_with_the_quantiles_clipped_at_zero() -> None:
+    draws = np.linspace(-50.0, 50.0, 1_001)[:, None, None]
+    scores = score_forecasts(quantile_forecast(draws, ["a"], DAYS[:1], "m"), _actuals(0.0))
+    assert (scores["pit"].item(), scores["pit_ties"].item()) == (0, 10)
+    positive = score_forecasts(quantile_forecast(draws, ["a"], DAYS[:1], "m"), _actuals(1.0))
+    assert (positive["pit"].item(), positive["pit_ties"].item()) == (10, 0)
+
+
 def test_score_forecasts_rejects_a_forecast_without_observed_sales() -> None:
     with pytest.raises(ValueError, match="observed sales"):
         score_forecasts(_point_forecast(1.0, unique_id="a"), _actuals(1.0, unique_id="b"))

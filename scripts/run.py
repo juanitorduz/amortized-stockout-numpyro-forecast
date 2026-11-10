@@ -471,19 +471,19 @@ def simulated_actuals(future: np.ndarray, ids: list[str], days: list[date]) -> p
 
 
 def summarize_predictive(scores: pl.DataFrame, origin: date, **columns: str | int) -> pl.DataFrame:
-    """Aggregate scores by horizon tercile: mean score, coverage and PIT counts."""
+    """Aggregate scores by horizon tercile and PIT value: cells, score sum and covered cells."""
     day = (pl.col("ds") - origin).dt.total_days()
     tercile = pl.when(day < 5).then(1).when(day < 10).then(2).otherwise(3)
     return (
         scores.with_columns(tercile.alias("tercile"))
-        .group_by("method", "tercile", "pit")
+        .group_by("method", "tercile", "pit", "pit_ties")
         .agg(
             pl.len().alias("cells"),
             pl.col("crps").sum().alias("crps_sum"),
             pl.col("covered").sum().alias("covered"),
         )
         .with_columns([pl.lit(value).alias(name) for name, value in columns.items()])
-        .sort("method", "tercile", "pit")
+        .sort("method", "tercile", "pit", "pit_ties")
     )
 
 
@@ -931,12 +931,12 @@ def stage_score(cfg: Config) -> None:
 
     series = cells.group_by([*RUN, "unique_id", "product_id"]).agg(pl.col("crps").mean())
     series.sort([*RUN, "unique_id"]).write_parquet(cfg.results / "scores_series.parquet")
-    daily = cells.group_by([*RUN, "horizon_day", "stratum", "pit"]).agg(
+    daily = cells.group_by([*RUN, "horizon_day", "stratum", "pit", "pit_ties"]).agg(
         pl.len().alias("cells"),
         pl.col("crps").sum().alias("crps_sum"),
         pl.col("covered").sum().alias("covered"),
     )
-    daily.sort([*RUN, "horizon_day", "stratum", "pit"]).write_parquet(
+    daily.sort([*RUN, "horizon_day", "stratum", "pit", "pit_ties"]).write_parquet(
         cfg.results / "scores_daily.parquet"
     )
 

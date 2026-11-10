@@ -107,9 +107,12 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     polars.DataFrame
         One row per method, series and day with the columns ``y``, ``crps``
         (the approximation on 19 levels), ``covered`` (the sales lie in the
-        central 90% interval) and ``pit`` (the number of quantile levels below
-        the sales, 0 to 19; uniform over the 20 values for a calibrated
-        forecast).
+        central 90% interval), ``pit`` (the number of quantile levels below
+        the sales, 0 to 19) and ``pit_ties`` (the number of levels equal to
+        the sales). For a calibrated forecast without ties ``pit`` is uniform
+        over its 20 values. Sales and quantiles clipped at zero tie at zero:
+        the PIT of such a cell lies anywhere from ``pit`` to
+        ``pit + pit_ties``.
 
     Raises
     ------
@@ -139,6 +142,9 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
             pl.sum_horizontal([pl.col(name) < pl.col("y") for name in QUANTILE_COLUMNS])
             .cast(pl.Int32)
             .alias("pit"),
+            pl.sum_horizontal([pl.col(name) == pl.col("y") for name in QUANTILE_COLUMNS])
+            .cast(pl.Int32)
+            .alias("pit_ties"),
         )
         .sort(keys)
     )

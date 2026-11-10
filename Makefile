@@ -21,5 +21,5 @@ study: ## run every stage for one origin: make study ORIGIN=62 (development) or 
 		uv run python scripts/run.py $$stage --origin $(ORIGIN) || exit 1; \
 	done
 
-notebook: ## convert the jupytext source to an executed notebook
-	uv run jupytext --to notebook --execute notebooks/amortized_cold_start.py
+notebook: ## execute the notebook in place from the tables in results/
+	uv run jupyter nbconvert --to notebook --execute --inplace notebooks/amortized_cold_start.ipynb
