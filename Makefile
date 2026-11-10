@@ -13,7 +13,7 @@ prek: ## ruff, ty and the file checks
 	uv run prek run --all-files
 
 ORIGIN ?= 62
-STAGES = panel warm recovery train checks amortized refit nixtla lightgbm chronos score
+STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos score
 
 study: ## run every stage for one origin: make study ORIGIN=62 (development) or 76 (final)
 	@for stage in $(STAGES); do \

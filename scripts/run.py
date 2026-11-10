@@ -5,7 +5,8 @@ uv run python scripts/run.py <stage> --origin 62
 ```
 
 The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
-``amortized``, ``refit``, ``nixtla``, ``lightgbm``, ``chronos``, ``score``.
+``amortized``, ``refit``, ``timing``, ``nixtla``, ``lightgbm``, ``chronos``,
+``score``.
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
 notebook loads go to ``results/origin_<n>/``.
 
@@ -92,6 +93,7 @@ class Config:
     horizon: int = 14
     contexts: tuple[int, ...] = (3, 7, 14, 28)
     k_max: int = 28
+    timing_context: int = 14
     warm_steps: int = 60_000
     refit_steps: int = 20_000
     posterior_draws: int = 200
@@ -114,12 +116,19 @@ class Config:
         return Path("results") / f"origin_{self.origin}"
 
 
+TREATMENTS: tuple[Dynamics, ...] = ("fitted", "base")
+"""The two treatments of the dynamics coordinates of the population prior."""
+
 CONFIGS = {
-    62: Config(origin=62, dynamics=("fitted", "base"), network_seeds=2, svi_seeds=1),
-    76: Config(origin=76, dynamics=("fitted",), network_seeds=5, svi_seeds=3),
+    62: Config(origin=62, dynamics=("base", "fitted"), network_seeds=2, svi_seeds=1),
+    76: Config(origin=76, dynamics=("base",), network_seeds=5, svi_seeds=3),
 }
-"""The development origin compares the two treatments of the dynamics; the final origin
-runs the one chosen there."""
+"""The settings of the development and of the final origin.
+
+The development origin ran both treatments of the dynamics. The base treatment
+scored better on the primary endpoint and kept its coverage over the horizon,
+so it is the first, reported one, and the only one of the final origin.
+"""
 
 
 class Study(NamedTuple):
@@ -315,7 +324,7 @@ def stage_warm(cfg: Config) -> None:
     posterior = load_warm_fit(cfg)
     base = base_prior(log_scale=(float(posterior["log_scale"].mean()), 1.0))
     rows = []
-    for dynamics in ("fitted", "base"):
+    for dynamics in TREATMENTS:
         prior = population_prior(posterior, posterior["log_scale"], k=0, dynamics=dynamics)
         rows.append(
             pl.DataFrame(
@@ -339,7 +348,7 @@ def recovery_job(cfg: Config, truth: Dynamics) -> pl.DataFrame:
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     truth_prior = population_prior(posterior, posterior["log_scale"], k=cfg.origin, dynamics=truth)
-    seed = cfg.split_seed + 1 + ("fitted", "base").index(truth)
+    seed = cfg.split_seed + 1 + TREATMENTS.index(truth)
     key_simulate, key_fit = random.split(random.PRNGKey(seed))
     draw = simulate(key_simulate, study.warm.inputs, prior=truth_prior)
     u_true = np.asarray(draw["u"][0])
@@ -378,7 +387,7 @@ def stage_recovery(cfg: Config) -> None:
     from day to day.
     """
     tables = Parallel(n_jobs=min(2, JAX_WORKERS))(
-        delayed(recovery_job)(cfg, truth) for truth in ("fitted", "base")
+        delayed(recovery_job)(cfg, truth) for truth in TREATMENTS
     )
     pl.concat(tables).write_parquet(cfg.results / "recovery.parquet")
 
@@ -402,10 +411,11 @@ def stage_train(cfg: Config) -> None:
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     summary = {}
-    for index, dynamics in enumerate(cfg.dynamics):
+    for dynamics in cfg.dynamics:
         priors = priors_by_context(cfg, posterior, dynamics)
         priors = {k: priors[k] for k in range(1, cfg.k_max + 1)}
-        key_train, key_val = random.split(random.PRNGKey(cfg.split_seed + 10 + index))
+        seed = cfg.split_seed + 10 + TREATMENTS.index(dynamics)
+        key_train, key_val = random.split(random.PRNGKey(seed))
         start = perf_counter()
         training = simulate_training_set(
             key_train, study.warm.inputs, priors, num_per_k=cfg.simulations_per_k
@@ -669,6 +679,61 @@ def stage_amortized(cfg: Config) -> None:
     write_json(cfg.results / "timings_amortized.json", timings)
 
 
+def stage_timing(cfg: Config) -> None:
+    """Time the two inference routes alone, for one new series and for all cold series.
+
+    Each route runs twice per batch size and the second run is kept, so the
+    amortized time excludes compilation. An SVI refit compiles again for every
+    new batch shape, so its time includes compilation, as it would in use.
+    """
+    study = load_study(cfg)
+    posterior = load_warm_fit(cfg)
+    dynamics, k = cfg.dynamics[0], cfg.timing_context
+    prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
+    estimator = load_estimator(cfg, dynamics, 0)
+    context, ahead, _ = cold_windows(study, cfg, k)
+    series = context["unique_id"].unique().sort()
+    key = random.PRNGKey(cfg.split_seed + 30)
+    timings = {}
+    for size in (1, series.len()):
+        chosen = series.head(size).to_list()
+        arrays = to_arrays(context.filter(pl.col("unique_id").is_in(chosen)))
+        future = to_arrays(ahead["planned"].filter(pl.col("unique_id").is_in(chosen)))
+        network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
+        inputs = np.concatenate([arrays.inputs, future.inputs], axis=1)
+        model = partial(panel_model, prior=prior)
+        for _ in range(2):
+            start = perf_counter()
+            theta = sample_posterior(
+                estimator, network, observed, num_draws=cfg.forecast_draws, seed=0
+            )
+            forecast_from_draws(key, theta, future.inputs)
+            amortized_seconds = perf_counter() - start
+            start = perf_counter()
+            fit = fit_panel(
+                key,
+                model,
+                arrays.inputs,
+                arrays.sales,
+                num_steps=cfg.refit_steps,
+                num_draws=cfg.forecast_draws,
+                batch_size=100,
+            )
+            np.asarray(
+                forecast(
+                    key,
+                    model,
+                    fit.posterior,
+                    jnp.asarray(arrays.sales),
+                    jnp.asarray(inputs),
+                    batch_size=100,
+                )
+            )
+            svi_seconds = perf_counter() - start
+        timings[f"{size}_series"] = {"amortized": amortized_seconds, "svi": svi_seconds}
+    write_json(cfg.results / "timings.json", timings)
+
+
 def refit_job(
     cfg: Config, dynamics: Dynamics | None, k: int, seed: int
 ) -> tuple[list[pl.DataFrame], dict]:
@@ -920,7 +985,10 @@ def stage_score(cfg: Config) -> None:
                         "method": method,
                         "reference": reference,
                         "cluster": cluster,
-                        **comparison._asdict(),
+                        "difference": comparison.difference,
+                        "low": comparison.low,
+                        "high": comparison.high,
+                        "reference_score": comparison.reference,
                         "verdict": verdict(comparison),
                     }
                 )
@@ -945,6 +1013,7 @@ STAGES = {
     "checks": stage_checks,
     "amortized": stage_amortized,
     "refit": stage_refit,
+    "timing": stage_timing,
     "nixtla": stage_nixtla,
     "lightgbm": stage_lightgbm,
     "chronos": stage_chronos,

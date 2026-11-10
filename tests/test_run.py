@@ -1,6 +1,7 @@
 """A run of the pipeline stages on a small generated panel."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -11,7 +12,7 @@ import pytest
 from conftest import make_raw
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "run.py"
-STAGES = ("panel", "warm", "recovery", "train", "checks", "amortized", "refit", "nixtla")
+STAGES = ("panel", "warm", "recovery", "train", "checks", "amortized", "refit", "timing", "nixtla")
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +39,7 @@ def results(run: ModuleType, tmp_path_factory: pytest.TempPathFactory) -> Path:
         horizon=4,
         contexts=(3, 7),
         k_max=7,
+        timing_context=7,
         warm_steps=300,
         refit_steps=200,
         posterior_draws=20,
@@ -90,6 +92,13 @@ def test_the_daily_scores_count_every_cell_once(results: Path) -> None:
     )
     assert amortized["cells"].sum() == 3 * 4
     assert set(amortized["horizon_day"]) == {1, 2, 3, 4}
+
+
+@pytest.mark.slow
+def test_both_inference_routes_are_timed_for_one_series_and_for_all(results: Path) -> None:
+    timings = json.loads((results / "timings.json").read_text())
+    assert set(timings) == {"1_series", "3_series"}
+    assert all(seconds > 0 for batch in timings.values() for seconds in batch.values())
 
 
 @pytest.mark.slow

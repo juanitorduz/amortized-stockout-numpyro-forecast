@@ -199,7 +199,8 @@ def fit_lightgbm(
 
     - the sales of the ``min(k, 7)`` days before ``t`` and their mean over the
       ``min(k, 28)`` days before ``t``, so a context of ``k`` days fills every
-      sales feature;
+      sales feature. Early in a warm series the mean is taken over the days
+      there are, so the long window does not remove training rows;
     - the weekday of ``t``;
     - the availability and the four regression features of the days ``t`` to
       ``t + horizon - 1`` (the lead columns).
@@ -252,7 +253,8 @@ def fit_lightgbm(
         )
         for quantile, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True)
     }
-    rolling_mean: dict[int, list[Any]] = {1: [RollingMean(window_size=min(k, MAX_ROLLING_WINDOW))]}
+    window = RollingMean(window_size=min(k, MAX_ROLLING_WINDOW), min_samples=1)
+    rolling_mean: dict[int, list[Any]] = {1: [window]}
     forecaster: Any = MLForecast(
         models=models,
         freq="1d",
