@@ -3,6 +3,7 @@
   "dynamics": [
     "base"
   ],
+  "development": false,
   "network_seeds": 5,
   "svi_seeds": 3,
   "split_seed": 20261110,
@@ -26,19 +27,20 @@
   "check_simulations": 2000,
   "epochs": 40,
   "batch_size": 256,
+  "chronos_batch_size": 100,
   "bootstrap_resamples": 10000,
-  "commit": "4278188ed55c02a7310465586058a43e25d101de",
+  "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0",
   "stage_seconds": {
-    "amortized": 24.315187708940357,
-    "checks": 303.8605019999668,
-    "chronos": 41.004256124957465,
-    "lightgbm": 786.3219480830012,
-    "nixtla": 11.322208667057566,
-    "panel": 0.495271582971327,
-    "recovery": 211.51594704203308,
-    "refit": 406.0852412499953,
-    "timing": 92.17505725007504,
-    "train": 1815.9371179579757,
-    "warm": 193.3070055829594
+    "panel": 0.45877129200380296,
+    "warm": 207.8525555409724,
+    "recovery": 207.1051603750093,
+    "train": 1847.039132083999,
+    "checks": 292.198156000115,
+    "amortized": 23.197893291013315,
+    "refit": 422.18357162491884,
+    "timing": 91.69706454197876,
+    "nixtla": 10.947818042011932,
+    "lightgbm": 733.9289949160302,
+    "chronos": 74.06897641601972
   }
 }
