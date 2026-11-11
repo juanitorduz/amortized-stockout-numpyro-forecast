@@ -1,0 +1,15 @@
+{
+  "seconds": 141.27092108305078,
+  "steps": 60000,
+  "final_loss": 85417.390625,
+  "loss_change_over_last_5_percent": -0.0011615753173828125,
+  "sample_crps": 1.0489486455917358,
+  "crps": {
+    "panel model": 1.0972,
+    "AutoTheta": 1.4113,
+    "AutoETS": 1.5354,
+    "SeasonalNaive": 1.6828,
+    "Naive": 2.0437,
+    "HistoricAverage": 2.4501
+  }
+}
