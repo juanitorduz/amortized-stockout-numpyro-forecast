@@ -1,0 +1,21 @@
+{
+  "series": 1000,
+  "warm": 800,
+  "cold": 200,
+  "stores": 526,
+  "products": 29,
+  "share_of_series_in_top_five_products": 0.813,
+  "first_day": "2024-03-28",
+  "origin": "2024-05-29",
+  "last_day": "2024-06-25",
+  "share_zero_sales_days": 0.012370967741935484,
+  "share_days_availability_below_half": 0.1436451612903226,
+  "scale_quantiles": {
+    "min": 4.016,
+    "q25": 4.443,
+    "median": 5.05,
+    "q75": 6.412,
+    "max": 17.224
+  },
+  "planned_availability_without_history": 0.8781384116087472
+}

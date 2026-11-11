@@ -1,180 +1,98 @@
-# amortized-stockout
+# Amortized cold-start forecasts of retail demand under stockouts
 
-**Cold-start retail demand forecasting under stockouts**, built from three
-libraries that each do one job:
+A study of one question on the [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K) data: when a new store-product series appears with 0 to 28 days of sales, can a neural network trained on simulations of a Bayesian state space model give it a probabilistic 14-day forecast at once, without refitting the model, and is that forecast competitive?
 
-- [`numpyro_forecast`](https://github.com/juanitorduz/numpyro_forecast): the
-  hierarchical panel model of the fresh-retail stockout example (damped
-  local-linear trend, zero-sum weekly profile, store-pooled promotion
-  effects, floored saturating availability factor), fitted with SVI;
-- `dynestyx`'s Kalman filter (the integration pattern of
-  [numpyro_forecast#148](https://github.com/juanitorduz/numpyro_forecast/pull/148)):
-  integrates the panel's latent level/slope path out exactly, so the
-  variational guide only approximates static parameters;
-- [BayesFlow](https://bayesflow.org) (JAX backend): an amortized posterior
-  for any **new** store-product series from any number of days of history
-  (1 to 28, or none), trained on simulations from the panel's posterior
-  predictive.
+The model is the panel model of the [fresh retail stockout example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/fresh_retail_stockout.html) of [`numpyro_forecast`](https://github.com/juanitorduz/numpyro_forecast): a random-walk level with a damped slope, a weekly profile, promotion effects and an availability factor that scales demand down on stockout days. The amortized posterior is a [BayesFlow](https://bayesflow.org) network. The comparison methods are an SVI refit, Nixtla models ([`statsforecast`](https://github.com/Nixtla/statsforecast), [`mlforecast`](https://github.com/Nixtla/mlforecast) with LightGBM) and [Chronos-2](https://github.com/amazon-science/chronos-forecasting).
 
-A new series gets, in milliseconds and without refitting anything, a
-posterior over its interpretable parameters (demand level, availability
-curve, noise, weekly profile, promotion effects), a sales forecast given the
-planned availability, and a **counterfactual full-availability demand
-forecast**.
+The methodology and all results are in one notebook: [`notebooks/amortized_cold_start.ipynb`](notebooks/amortized_cold_start.ipynb).
 
-Results: [`RESULTS.md`](RESULTS.md), scored against the criteria fixed in
-advance in [`PLAN_FINAL.md`](PLAN_FINAL.md). In short: from 7 days of sales
-the system is calibrated (86-90% coverage of 90% intervals) and 35-50%
-better than seasonal naive. It beats the previous iteration (v2) everywhere,
-ties the first one (v1) and exact per-series VI at a fraction of the cost,
-and still trails v1 on sold-out days and at day 0, for diagnosed reasons
-with a concrete next step (`RESULTS.md` sections 4, 5 and 8). The two earlier iterations
-(plans, reviews, results and code) are in [`docs/history/`](docs/history/);
-their forecasts are frozen in `outputs/references/` and scored on the same
-cold series. Everything runs on a schema-faithful **synthetic** stand-in of
-FreshRetailNet-50K with a hidden true demand (the build environment could not
-reach huggingface.co); the real data is one preset field away
-(`source="huggingface"`).
+## How it works
 
-## Pipeline
+1. **Warm fit.** The panel model is fitted with SVI on the 800 warm series of the top 1,000 series by sales.
+2. **Population prior.** The posterior draws of the warm series are pooled into a multivariate Normal over the parameters and the state of a series: the prior of a new series.
+3. **Amortized posterior.** A BayesFlow network is trained on simulations of the same model under that prior. For a series with `k` days of sales it returns draws of the scale, the current level and slope and the static parameters.
+4. **Forecast.** The model is run over the forecast days from each draw. Nothing is refitted.
 
-```
-scripts/01_make_data.py        long frame -> panel -> train / cold_known / cold_new series
-scripts/02_fit_panel.py        panel model, SVI; path filtered by dynestyx (the system) vs sampled (diagnostic)
-scripts/03_build_priors.py     hyperposterior -> hierarchical predictive prior; mixture prior (ablation); prior check
-scripts/04_train_amortizer.py  variable-length simulations -> one BayesFlow estimator (--prior, --replicate)
-scripts/05_sbc.py              simulation-based checks per context length (ensemble, replicates, ablation)
-scripts/06_evaluate.py         every method x {known, new store} x k in {7, 14, 28} and day 0 -> daily scores
-scripts/07_figures.py          figures (outputs/<preset>/figures)
-scripts/08_summary.py          every saved result as markdown (outputs/<preset>/summary.md)
-scripts/09_fit_applications.py the panel model fitted four ways for the applications notebook (needs step 1)
-```
+The 200 cold series play the new listings. A method sees the last `k` days of a cold series, `k` in {0, 3, 7, 14, 28}, and forecasts the next 14 days. Every forecast is reduced to the same 19 quantile levels and scored with the CRPS approximated on those levels. The four steps are repeated at each forecast origin: a network belongs to one origin.
+
+## Results
+
+Four forecast origins (days 34, 48, 62 and 76 of the 90 days of data), 200 cold series and 14 forecast days each. The score is the CRPS approximated on 19 quantile levels, in sale units; lower is better. The table is for planned availability, where a method knows the promotions and the calendar of the forecast days and receives the mean availability of the last week in place of the recorded one. Each number is the mean over the four context lengths (3, 7, 14 and 28 days).
+
+| Method | origin 34 | origin 48 | origin 62 | origin 76 |
+|---|---|---|---|---|
+| amortized (BayesFlow network) | 1.520 | 1.395 | 1.354 | 1.408 |
+| svi (refit, same prior) | 1.534 | 1.419 | 1.367 | 1.415 |
+| svi (refit, priors of the example) | 1.590 | 1.579 | 1.498 | 1.527 |
+| LightGBM | 1.843 | 1.402 | 1.325 | 1.564 |
+| Chronos-2 + covariates + cross-learning, last inputs repeated | 1.484 | 1.631 | 1.439 | 1.504 |
+| Chronos-2 + covariates + cross-learning, inputs ahead | 1.467 | 1.548 | 1.489 | 1.505 |
+| HistoricAverage (a local model) | 1.926 | 1.765 | 1.559 | 1.606 |
+
+What the origins are. Day 62 is the development origin, where the design was chosen. Day 76 was the final origin of a first run and was run a second time after a review that had seen its results. Days 34 and 48 were added after that review and run once; they are backtests on days that the later origins train on. At origin 34 the training window holds 4 days after a launch date on which the sales of the panel step up, and every context of 7 days or more contains that step. Each origin has its own 200 cold series.
+
+The verdicts compare amortized with another method on the same cold series, with a 95% bootstrap interval of the difference and a 2% margin: better, not worse, worse or undecided.
+
+| amortized against | origin 34 | origin 48 | origin 62 | origin 76 |
+|---|---|---|---|---|
+| svi (refit, same prior) | -0.9%, better | -1.7%, better | -0.9%, better | -0.4%, not worse |
+| LightGBM | -17.5%, better | -0.5%, undecided | +2.3%, undecided | -9.9%, better |
+| Chronos-2 + covariates + cross-learning, last inputs repeated | +2.4%, undecided | -14.5%, better | -5.9%, better | -6.4%, better |
+| Chronos-2 + covariates + cross-learning, inputs ahead | +3.6%, worse | -9.9%, better | -9.0%, better | -6.4%, better |
+
+- **The network can stand in for the refit.** At every origin its score is below that of the SVI refit under the same prior, by 0.4% to 1.7%, and the verdict is "better" or "not worse". For 200 series it needs about half a second where the refit needs 35 s.
+- **Most of the gain comes from the prior, not from the network.** At 3 days of context the refit with the population prior is 17% to 20% better than the refit with the priors of the example. A refit gets that gain too. At origin 34, with contexts that contain the launch step, the population prior is worse than the priors of the example at 14 and 28 days.
+- **Against LightGBM the evidence is mixed.** The difference moves by 20 points between the origins. At origin 62 LightGBM has the lowest score of all methods, under planned and under realized availability. When products are resampled instead of series, no origin gives "better". LightGBM runs on the defaults of the library.
+- **Against Chronos-2 with covariates the result depends on the window.** The network is better at the three later origins and not at origin 34.
+- **The predictive intervals are not calibrated.** With 3 days of context the 90% intervals cover 96% to 99% of the sales at the origins 48 and 62. On the days with availability below one half they cover 25% to 57% with 28 days of context. The coverage claim that was stated before the first run holds in 5 of 16 combinations of origin and context length.
+- **The cost of training is paid at every origin.** Simulation and training take about 9 minutes per origin on a laptop, which the network repays after 190 to 272 series forecast one at a time, or about 3,100 to 3,400 in batches of 200, at that origin.
+- **Without any sales of a series the approach has nothing to offer.**
+
+This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
+
+The tables were produced by `make study` at commit `35946d7`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the plan of the response to its review are in `docs/`.
+
+## Reproduce
+
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/). On macOS, LightGBM also needs `brew install libomp`.
 
 ```bash
-uv sync                     # Python 3.12, all dependencies (JAX on CPU)
-make all PRESET=smoke       # the whole pipeline in a few minutes
-make all                    # the reported results (~1 h on 2 CPU cores)
-make check                  # ruff + ty + pytest (fast tests)
-uv run pytest -m slow       # plus the end-to-end smoke pipeline
-make notebook               # rebuild and execute the walkthrough notebook
-make data applications      # the four panel fits of the applications notebook (~30 min)
-make applications-notebook  # rebuild and execute the applications notebook
+make setup                      # uv sync --extra all
+make study ORIGIN=62            # the development origin: about 100 minutes on an Apple M4 Pro
+make study ORIGIN=34            # about 65 minutes each
+make study ORIGIN=48
+make study ORIGIN=76
+make notebook                   # execute the notebook from results/
 ```
 
-## Walkthrough notebook
+`make study` runs the stages of `scripts/run.py` one after the other, each in its own process: `panel`, `warm`, `recovery`, `train`, `checks`, `amortized`, `refit`, `timing`, `nixtla`, `lightgbm`, `chronos`, `score`. The first run downloads the data (106 MB) and the Chronos-2 weights from Hugging Face, both at a pinned revision. Large artifacts go to `outputs/` (not committed); the tables the notebook loads go to `results/`.
 
-[`notebooks/cold_start_walkthrough.ipynb`](notebooks/cold_start_walkthrough.ipynb)
-explains the approach and the results step by step: the data, the model, why
-the path is filtered, the new-series prior, the amortizer and its checks,
-and the cold-start results with the stockout and day-0 diagnoses. It is a
-presentation layer only: every cell calls `amortized_stockout.report` on the
-saved outputs of a finished run (`make all`), so nothing is fitted in the
-notebook and the pipeline's figures and summary come from the same
-functions. Edit the jupytext source `notebooks/cold_start_walkthrough.py`
-(percent format) and run `make notebook` to regenerate and execute the
-`.ipynb`.
+Every stage records the last commit that changed the code and its configuration. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a study whose results you keep. Every stage run adds a line to `results/origin_<n>/runs.jsonl`. In this repository the four logs are filled, so `scripts/run.py` refuses to run a stage of origin 34, 48 or 76 again: add `FORCE=1`, and the log records the forced run. The development origin needs no force.
 
-## Kalman-filter applications notebook
+LightGBM and torch must not be loaded in one process on macOS: they ship two OpenMP runtimes and crash each other. This is why `lightgbm` and `chronos` are separate stages.
 
-[`notebooks/kalman_filter_applications.ipynb`](notebooks/kalman_filter_applications.ipynb)
-is about the panel model alone, without the amortizer: what changes when the
-level/slope random walk is filtered by dynestyx instead of sampled through
-its daily innovations, and what the filtered model is for in production. It
-compares the two fits of the same model on the same series (evidence bound,
-recovered dynamics, past demand), checks the availability-curve prior,
-shows the "fit slow, filter fast" loop (static parameters refitted
-occasionally, the state updated each day in milliseconds and identical to
-re-filtering the history), and scores four
-applications against the synthetic generator's hidden demand: newsvendor
-ordering, lost-sales accounting, the value of being in stock, and
-phantom-inventory alerts. The logic lives in `amortized_stockout.applications`;
-the notebook only reads a fitted study (`make data applications`) and calls
-`applications.report`.
+## Layout
 
-The prior check matters beyond the notebook. The `numpyro_forecast`
-example's curvature prior (`log b_avail ~ N(1, 0.5)`) is too concave for
-sales-weighted availability: a prior centred near linear
-(`model.panel_model.SALES_WEIGHTED_AVAILABILITY`) gives a bound about 220
-nats tighter, a fitted curve closer to the truth, and lost-sales estimates
-that recover 75% of the true loss instead of 66%. The applications fits use
-it; the cold-start pipeline above still uses the example's prior.
+| Path | Content |
+|---|---|
+| `src/data.py` | download, pandera schemas, polars features, the panel, the warm/cold split and the cold-start windows |
+| `src/model.py` | the panel model, its Gaussian prior and the base prior |
+| `src/inference.py` | the SVI fit, the population prior and draws of the pooled posteriors |
+| `src/amortizer.py` | simulation, network inputs, the BayesFlow workflow, forecasts from posterior draws |
+| `src/benchmarks.py` | statsforecast, mlforecast with LightGBM, Chronos-2 and the no-history reference, as quantile forecasts |
+| `src/evaluation.py` | quantiles from draws, the score, coverage, PIT and the paired bootstrap |
+| `scripts/run.py` | the stages of the study, their configuration and the run log |
+| `tests/` | one test file per module, and the pipeline tests |
+| `results/` | the tables of the four origins, and of the first run under `first_run/` |
+| `docs/` | the plan of the study and the plan of the response to its review |
 
-## The system in one paragraph
+The package composes libraries and adds little of its own: `numpyro_forecast` and NumPyro for the model, the fit, the simulation and the forecasts, BayesFlow for the network, the Nixtla libraries and Chronos-2 for the benchmarks, `utilsforecast` for the pinball loss, SciPy for the bootstrap. `AGENTS.md` holds the conventions.
 
-The panel model is fitted once (mean-field SVI with the one-cycle Adam +
-reduce-on-plateau optimizer of
-[*Forecasting Hierarchical Models, Part III*](https://juanitorduz.github.io/numpyro_hierarchical_forecasting_3/)),
-with the level/slope path filtered by dynestyx. Its posterior predictive for
-a new series in a new store is the prior of a single-series simulator that
-shares the panel's observation model; the state is run from the panel's day
-0 to the forecast origin, so a simulated window looks like the tail of a
-real running series. A BayesFlow estimator (GRU summary over a left-padded,
-masked context; coupling flow) learns the posterior of the parameters and the
-terminal state from any context length; two independently trained replicates
-are pooled. Forecasts simulate forward from posterior draws, with the
-realized (or planned) availability for sales and availability pinned to one
-for the counterfactual demand. Day 0 (no history) is the prior's predictive.
+## Development
 
-## Package layout (`src/amortized_stockout`)
-
-| module | role |
-| --- | --- |
-| `data/` | schema; polars features (sales-weighted availability, cleaned discount); dense `(time, series)` panel and splits; synthetic generator with endogenous stockouts and hidden true demand; loaders |
-| `model/observation.py` | the availability factor and noise shared by the panel model and the simulator |
-| `model/kalman.py` | the damped local-linear trend as a `dynestyx.DynamicalModel` with a day-varying observation; the `dynestyx.Filter` handler; terminal state; forward rollout |
-| `model/panel_model.py`, `model/panel_fit.py` | the `numpyro_forecast` panel model (path filtered or sampled); SVI, posterior draws, forecasts |
-| `model/series.py` | the single-series simulator and the unconstrained parameter vector |
-| `model/hier_prior.py`, `model/priors.py` | the hierarchical predictive prior (the system); the mixture prior (ablation); pooling |
-| `model/reference_vi.py` | the non-amortized reference: per-series VI under the same prior, the context filtered exactly |
-| `amortized/` | covariate windows; variable-length simulated sets and the matching featurization of real contexts; the BayesFlow estimator and replicate ensembles; posterior draws to forecasts |
-| `evaluation/` | CRPS and coverage; baselines; daily scores and every aggregate (strata, bootstraps, by availability); the cold-start methods; recovery against the synthetic truth; simulation-based checks |
-| `report/` | a finished run's outputs (`Results`), its tables and its figures, shared by scripts 07-08 and the notebook |
-| `applications/` | the panel model fitted four ways (`study`); dynestyx's filter and smoother re-run per posterior draw, daily updates and one-step predictions (`filtering`); ordering, lost sales, availability value and alerts (`decisions`); the applications notebook's computations, tables and figures (`analysis`, `report`) |
-| `config.py` | the frozen `Config` (`final`, `smoke`) and output paths |
-
-Every array-taking function carries `jaxtyping` shape annotations checked at
-runtime by `beartype` (`amortized_stockout.typing.typechecked`); docstrings
-are numpy-style; `ruff`, `ty` and `pytest` run clean.
-
-## Integrating numpyro_forecast and dynestyx
-
-The panel model is a `numpyro_forecast` custom model (`model(covariates,
-data=None)`) whose static part (hierarchies, weekly profile, store-pooled
-coefficients, availability factor) is ordinary NumPyro and whose level/slope
-path is a dynestyx `DynamicalModel` conditioned by exact Kalman filtering:
-
-```python
-with kalman_filter(backend), dsx.plate("series", n_series):  # the Filter outside the plate
-    dynamics = local_linear_dynamics(
-        init_level, drift_scale, phi, tau_trend, factor, offset, noise_sd, backend=backend
-    )
-    result = dsx.sample("f", dynamics, obs_times=days, obs_values=sales)
-numpyro.deterministic("state_last_mean", ...)  # the filtered terminal state, for forecasting
+```bash
+make prek     # ruff, ty and the file checks
+make tests    # pytest in parallel
 ```
 
-The handler sits inside the model, so SVI, `Predictive` and the
-`numpyro_forecast` drivers need no special treatment, and the same function
-filters a cold series' context in the reference VI, started mid-panel with
-`propagated_covariance`. Worth knowing (all pinned by `tests/test_kalman.py`
-against a dense Gaussian of the whole path):
-
-- build the `DynamicalModel` inside `dsx.plate` (dynestyx reads per-series
-  event shapes from it); `dsx.plate` takes no `dim`;
-- the observation matrix, bias and noise change every day (they carry the
-  availability factor): dynestyx's documented route is callables of `t` with
-  the `cuthbert` backend (`TimeIndexed`); dynamax's leading-time-axis arrays
-  also pass through the `cd_dynamax` backend, ~15x faster on a 2-core CPU;
-  both are selectable (`Config.kalman_backend`);
-- dynestyx's `Simulator` rollout needs callable time-varying parameters, so
-  forecasts roll out from the filtered terminal state with a short forward
-  simulation (`simulate_forward`), checked against the simulator's recursion.
-
-## What "cold start" means here
-
-A series the panel fit never saw, observed for the last `k` training days of
-a running series (`k` in {7, 14, 28}; `k = 0` is a series with no history),
-forecast over the 14 test days given the realized future covariates,
-availability included (sales scores are conditional on realized
-availability; the counterfactual demand forecast pins it to one). Two
-splits: a **new product in a known store** (the store has other series in the
-panel) and a **new store** (every series of 15 stores held out).
+Every function is type-checked at call time with beartype through the jaxtyping import hook, so a wrong argument type or array shape raises where it happens.

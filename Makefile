@@ -1,65 +1,29 @@
-# Reproduce the results (RESULTS.md).
-#   `make all`                 final preset (~1 h on a 2-core CPU)
-#   `make all PRESET=smoke`    the same pipeline in a few minutes
-PRESET ?= final
-REPLICATES ?= 2
-PY := uv run python
-export KERAS_BACKEND := jax
+.PHONY: help setup tests isolation prek study notebook
 
-.PHONY: all data panel priors amortizers sbc evaluate figures summary notebook applications applications-notebook test lint typecheck check clean
+help:
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
 
-all: data panel priors amortizers sbc evaluate figures summary
+setup: ## install the package with every extra
+	uv sync --extra all
 
-data:
-	$(PY) scripts/01_make_data.py --preset $(PRESET)
+tests: ## run the tests in parallel, one worker per test file
+	uv run pytest -n auto --dist loadfile
 
-panel:
-	$(PY) scripts/02_fit_panel.py --preset $(PRESET)
+isolation: ## check that importing the package loads no benchmark library
+	uv run python -c "import sys, src; leaked = [m for m in ('torch', 'statsforecast', 'mlforecast', 'lightgbm', 'chronos') if m in sys.modules]; assert not leaked, leaked"
 
-priors:
-	$(PY) scripts/03_build_priors.py --preset $(PRESET)
+prek: ## ruff, ty and the file checks
+	uv run prek run --all-files
 
-amortizers:
-	for r in $$(seq 0 $$(($(REPLICATES) - 1))); do \
-		$(PY) scripts/04_train_amortizer.py --preset $(PRESET) --prior hierarchical --replicate $$r || exit 1; \
+ORIGIN ?= 62
+FORCE ?=
+STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos score
+
+study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62. FORCE=1 runs an origin again
+	@for stage in $(STAGES); do \
+		echo "== $$stage (origin $(ORIGIN))"; \
+		uv run python scripts/run.py $$stage --origin $(ORIGIN) $(if $(filter-out 0,$(FORCE)),--force) || exit 1; \
 	done
-	$(PY) scripts/04_train_amortizer.py --preset $(PRESET) --prior mixture --replicate 0
 
-sbc:
-	$(PY) scripts/05_sbc.py --preset $(PRESET)
-
-evaluate:
-	$(PY) scripts/06_evaluate.py --preset $(PRESET)
-
-figures:
-	$(PY) scripts/07_figures.py --preset $(PRESET)
-
-summary:
-	$(PY) scripts/08_summary.py --preset $(PRESET)
-
-# The Kalman-filter applications: four fits of the panel model (~30 min), then the notebook.
-applications:
-	$(PY) scripts/09_fit_applications.py --preset $(PRESET)
-
-applications-notebook:
-	cd notebooks && uv run jupytext --to ipynb kalman_filter_applications.py
-	cd notebooks && uv run jupyter nbconvert --to notebook --execute --inplace kalman_filter_applications.ipynb
-
-# The walkthrough notebook: edit the jupytext source (.py), then convert and execute it.
-notebook:
-	cd notebooks && uv run jupytext --to ipynb cold_start_walkthrough.py
-	cd notebooks && uv run jupyter nbconvert --to notebook --execute --inplace cold_start_walkthrough.ipynb
-
-test:
-	uv run pytest
-
-lint:
-	uv run ruff check . && uv run ruff format --check .
-
-typecheck:
-	uv run ty check
-
-check: lint typecheck test
-
-clean:
-	rm -rf outputs/$(PRESET)
+notebook: ## execute the notebook in place from the tables in results/
+	uv run jupyter nbconvert --to notebook --execute --inplace notebooks/amortized_cold_start.ipynb

@@ -1,0 +1,12 @@
+{"stage": "panel", "utc": "2026-11-11T10:49:26+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 0.4, "forced": false}
+{"stage": "warm", "utc": "2026-11-11T10:52:09+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 160.0, "forced": false}
+{"stage": "recovery", "utc": "2026-11-11T10:54:46+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 154.9, "forced": false}
+{"stage": "train", "utc": "2026-11-11T11:36:04+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 2305.4, "forced": false}
+{"stage": "checks", "utc": "2026-11-11T11:41:02+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 292.7, "forced": false}
+{"stage": "amortized", "utc": "2026-11-11T11:41:30+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 23.7, "forced": false}
+{"stage": "refit", "utc": "2026-11-11T11:47:57+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 385.2, "forced": false}
+{"stage": "timing", "utc": "2026-11-11T11:49:33+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 92.8, "forced": false}
+{"stage": "nixtla", "utc": "2026-11-11T11:49:46+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 10.4, "forced": false}
+{"stage": "lightgbm", "utc": "2026-11-11T11:59:54+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 605.8, "forced": false}
+{"stage": "chronos", "utc": "2026-11-11T12:00:48+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 51.8, "forced": false}
+{"stage": "score", "utc": "2026-11-11T12:00:56+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 4.5, "forced": false}
