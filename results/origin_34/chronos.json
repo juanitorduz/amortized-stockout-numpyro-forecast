@@ -1,0 +1,22 @@
+{
+  "model": "amazon/chronos-2",
+  "revision": "29ec3766d36d6f73f0696f85560a422f50e8498c",
+  "device": "mps:0",
+  "batch_size": 100,
+  "share_of_warm_cells_where_the_repeated_input_differs": {
+    "planned": {
+      "availability": 0.97875,
+      "discount_magnitude": 0.20866071428571428,
+      "activity_flag": 0.023214285714285715,
+      "holiday_flag": 0.5,
+      "post_launch": 0.0
+    },
+    "realized": {
+      "availability": 0.8471428571428572,
+      "discount_magnitude": 0.20866071428571428,
+      "activity_flag": 0.023214285714285715,
+      "holiday_flag": 0.5,
+      "post_launch": 0.0
+    }
+  }
+}
