@@ -42,18 +42,20 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## Tests
 
-`uv run pytest` runs the suite; `make tests` runs it in parallel. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`).
+`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Three files stand apart. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
 
 - A test checks behavior a user of the function could get wrong or rely on: a value on rows you can check by hand, a boundary, an invariant, an error. Do not test that a function forwards its arguments, that an output is non-empty, or the text of the source.
-- Tests run on small generated panels. They download nothing. A test that needs model weights is marked `network` and is deselected by default.
+- Tests run on small generated panels. They download nothing. A test that needs model weights is marked `network` and runs only with `uv run pytest --network`.
 - Test files carry no explanatory comments: the name of the test and, when needed, its docstring say what it checks.
 
 ## The study protocol
 
-- Every design choice is made at the development origin (`--origin 62`). The final origin (`--origin 76`) is run once, at a commit that freezes the configuration.
-- Every stage records the commit and the configuration it ran with. `score` refuses to write the tables when the stages disagree, so commit before you run a stage whose results you keep.
+- The study has four forecast origins (`CONFIGS` in `scripts/run.py`). Design choices are made at the development origin (`--origin 62`). At the other origins a stage runs once: `scripts/run.py` refuses to run it again without `--force`. Every stage run adds a line to `results/origin_<n>/runs.jsonl`, which is committed. After a failure, run the remaining stages one by one (`uv run python scripts/run.py <stage> --origin <n>`): `make study` starts again at `panel` and is refused there.
+- The order is kept in the history. Commit the plan (`docs/`) first, then the code, then the tables of the development origin, then the tables of each other origin in a commit of its own, then the notebook and the README.
+- Every stage records the commit and the configuration it ran with. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a stage whose results you keep.
+- A change to a benchmark is one of two kinds. A correctness fix (the benchmark did not get what a forecast is served) is adopted whatever it does to the score, and its effect is reported. A variant is added as a row of its own at every origin. It does not replace a row.
 - Every number in the notebook and in the README is read from `results/`. After a new run, read the outputs again and correct the prose.
-- Report every method and every claim of the notebook's *Claims* section, whatever the outcome.
+- Report every method and every claim of the notebook's *Claims* section, whatever the outcome, for every origin and both information sets. A statement without an origin needs the same verdict at every origin.
 
 ## The notebook
 
@@ -80,7 +82,8 @@ Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert an
 make setup                # uv sync --extra all
 make prek                 # ruff, ty and the file checks
 make tests                # pytest in parallel
-make study ORIGIN=62      # every stage of scripts/run.py for one origin
+make study ORIGIN=62      # every stage of scripts/run.py for one origin (34, 48, 62 or 76)
+make study ORIGIN=76 FORCE=1   # run again an origin whose results have been seen
 make notebook             # execute the notebook from results/
 ```
 

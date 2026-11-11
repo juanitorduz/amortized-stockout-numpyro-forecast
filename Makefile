@@ -16,12 +16,13 @@ prek: ## ruff, ty and the file checks
 	uv run prek run --all-files
 
 ORIGIN ?= 62
+FORCE ?=
 STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos score
 
-study: ## run every stage for one origin: make study ORIGIN=62 (development) or 76 (final)
+study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62. FORCE=1 runs an origin again
 	@for stage in $(STAGES); do \
 		echo "== $$stage (origin $(ORIGIN))"; \
-		uv run python scripts/run.py $$stage --origin $(ORIGIN) || exit 1; \
+		uv run python scripts/run.py $$stage --origin $(ORIGIN) $(if $(filter-out 0,$(FORCE)),--force) || exit 1; \
 	done
 
 notebook: ## execute the notebook in place from the tables in results/

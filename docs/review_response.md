@@ -1,6 +1,6 @@
 # Plan: response to the review of pull request 1
 
-Status: revision 2, after two adversarial reviews of draft 1 (statistics and protocol, engineering). Section 6 lists every finding and what changed. Written on 2026-11-11, after the review of commit `cc27915` and before any code change or rerun. It is committed before the code, and the code before the reruns, so that the order is in the history.
+Status: revision 2, after two adversarial reviews of draft 1 (statistics and protocol, engineering). Section 6 lists every finding and what changed. Section 7 lists the findings of the review of the code, which was made before the code was frozen. Written on 2026-11-11, after the review of commit `cc27915` and before any code change or rerun. It is committed before the code, and the code before the reruns, so that the order is in the history.
 
 ## 1. What the review says and what holds
 
@@ -50,7 +50,7 @@ The review has 22 threads (T1 to T22, in the order of the pull request). Every s
 These additions are post hoc and are labeled so. Under realized availability C5 fails at every context length in the first run. It is reported as a failure, with the note that the recorded availability is partly an outcome of the sales.
 
 **D5. Changes to benchmarks.**
-- **Correctness fixes are adopted whatever they do to the score, and their measured effect is reported.** T15: the leads of the LightGBM training rows are built over the inputs of the forecast days of the warm series (their sales are null there), so no training row has a missing lead. This is the rule "train on what is served" of `AGENTS.md`. LightGBM and its panel are deterministic, so the first run is the comparison at origins 62 and 76.
+- **Correctness fixes are adopted whatever they do to the score, and their measured effect is reported.** T15: the leads of the LightGBM training rows are built over the inputs of the forecast days of the warm series (their sales are null there), so no training row has a missing lead. This is the rule "train on what is served" of `AGENTS.md`. Measured on the first-run panel of origin 62 before the freeze, the fix lowers the score of LightGBM from 1.332 to 1.324 under planned availability (mean over k of 3 to 28) and from 1.129 to 1.118 under realized availability. LightGBM and its panel are deterministic, so the first run is the comparison at origins 62 and 76.
 - **Optional variants are added as rows at every origin.** T1: measured at the development origin on the first-run panel, warm futures built like the cold ones score 1.489 against 1.439 for the repeated inputs under planned availability (mean over k of 3 to 28) and 1.507 against 1.445 under realized availability. Both variants are stored at every origin, named by what their warm futures are: `Chronos-2 + covariates + cross-learning, last inputs repeated` and `Chronos-2 + covariates + cross-learning, inputs ahead`. Tables and C4 list both. The README shows the one with the lower primary endpoint at the development origin of this run and says so. `chronos.json` stores, per origin and information set, the share of warm forecast cells in which the repeated input differs from the input ahead.
 
 **D6. Random numbers (T7).** `stream` folds the origin in, and the integer seeds of Keras and BayesFlow (network initialization, training order, posterior draws) are derived from `stream` keys. After this, every simulation, SVI run, network and posterior draw has its own random numbers per origin, treatment, context length and seed. Two seeds stay fixed and are named as such: the LightGBM seed (the fit is deterministic given the data) and the seed of the paired bootstrap (the same resample indices at every origin).
@@ -71,7 +71,7 @@ These additions are post hoc and are labeled so. Under realized availability C5 
 ### Package
 - `src/benchmarks.py`
   - `chronos_quantiles(..., train=None, train_ahead=None)`: with `train_ahead` the warm futures are that frame (same series as `train`, checked with `_check_ahead`); without it the last inputs are repeated. The two methods carry the names of D5.
-  - `lightgbm_rows(train, ahead, *, k, horizon, information)`: the training rows as a function of its own, so that the plan window can be tested without a fit. Leads are built on the training rows followed by `ahead` (the inputs of the forecast days of the same series, with null sales) and the rows are cut at the origin afterwards. mlforecast drops a row whose target is null, so no sales of the forecast days can enter. `fit_lightgbm(train, ahead, ...)` uses it.
+  - `lightgbm_rows(train, ahead, *, k, information)`: the training rows as a function of its own, so that the plan window can be tested without a fit. Leads are built on the training rows followed by `ahead` (the inputs of the forecast days of the same series, with null sales) and the rows are cut at the origin afterwards. mlforecast drops a row whose target is null, so no sales of the forecast days can enter. `fit_lightgbm(train, ahead, ...)` uses it.
   - `lightgbm_crossed_share(model, context, ahead)`: the share of forecast rows whose 19 quantiles are not in ascending order before they are sorted (T14).
   - `statsforecast_quantiles` raises, naming the model, when a model of the fixed set returns a missing value or a zero-width interval on every row (T16).
   - Docstrings: defaults of LightGBM, 266 models per fit, no inputs of the context days, sorted quantiles (T14).
@@ -85,7 +85,7 @@ These additions are post hoc and are labeled so. Under realized availability C5 
 - `warm_inputs_ahead(study, cfg, information)`: the inputs of the forecast days of the warm series, built with `inputs_ahead` over their last `PLAN_WINDOW` days; used by `stage_chronos` and `stage_lightgbm`. `PLAN_WINDOW` replaces the literal 7 in `load_study`.
 - `stage_panel` adds to `panel.json`: post-launch days of the training window, number of products among the cold series and the share of the cold series in the five largest of them.
 - `stage_train` stores the training seconds of every network (one alone, the others sharing the machine).
-- `stage_chronos` stores both cross-learning variants and writes `batch_size` and the mismatch shares to `chronos.json`. `stage_lightgbm` writes `lightgbm.json` (training rows and crossed share per fit).
+- `stage_chronos` stores both cross-learning variants and writes `batch_size` and the mismatch shares to `chronos.json`. `stage_lightgbm` writes `lightgbm.json` (the crossed share per fit, the training days per series and how many of them have a full rolling window).
 - `stage_score` writes `scores_tails.parquet` (run, third of the horizon, stratum, `lower_at_zero`: cells, covered, below, above, zero width). The other tables keep their layout.
 - `run_stage` (stage, record, log, guard), `--force`, `stage_seconds` with the two refusals of D7.
 - `make study ORIGIN=<n> [FORCE=1]`.
@@ -123,10 +123,10 @@ These additions are post hoc and are labeled so. Under realized availability C5 
 
 ## 4. Runs
 
-1. Done before this revision, at no cost to the protocol: (a) the Chronos-2 measurement of D5 at the development origin; (b) a dry run of all twelve stages at origins 34 and 48 with the real panel, contexts and horizon and with few optimization steps, in a scratch directory outside the repository. Every stage ran, and every local model forecast all 200 cold series at every context length. No score was read and the directories were deleted.
+1. Done before the freeze, at no cost to the protocol: (a) the Chronos-2 and LightGBM measurements of D5 at the development origin; (b) a dry run of all twelve stages at origins 34 and 48 with the real panel, contexts and horizon and with few optimization steps, in a scratch directory outside the repository. Every stage ran, and every local model forecast all 200 cold series at every context length. No score was read and the directories were deleted.
 2. Before the freeze: copy the first-run tables; implement; check in a throwaway script that the new `score_forecasts` reproduces the committed `crps` of the first-run forecasts; repeat the dry run with the new code at all four origins; apply the four mutations.
 3. Commit the code. From here the code does not change.
-4. `make study ORIGIN=62 FORCE=1`; read the tables; commit them.
+4. `make study ORIGIN=62` (the development origin needs no `--force`); read the tables; commit them.
 5. `make study ORIGIN=34`, commit; `ORIGIN=48`, commit; `ORIGIN=76 FORCE=1`, commit.
 6. Write the notebook prose from the executed outputs, execute it, write the README and the pull request text from the same tables.
 
@@ -181,3 +181,26 @@ Engineering (`PlanReviewEng2`):
 | M8 | The test cost landed on one xdist worker | The leak runs get their own file |
 | M9 | No lever for two products of unequal size | `split_seed=0` with 4 cold series, asserted |
 | m1 to m9 | Row sets of the leak run, the null target of the appended rows, the 3-day against 7-day plan, stored source of the training time, the test-file exception, a deterministic test for the plan window, the full history at origin 34, the extra configuration key, the two fixed seeds | Section 3 (tests, package, notebook), D1, D6 |
+
+## 7. Adversarial review of the code and resolutions
+
+Two reviews read the changes before the commit that freezes the code. Neither found a leak or a blocker. Between them they applied 16 mutations to the new code, on top of the four of the pull request review, and one survived (the crossed share, below).
+
+| Finding | Resolution |
+|---|---|
+| The pipeline fixtures called the real `current_commit`, so a commit made while the tests ran failed them | The fixtures patch it again; `test_the_commit_is_marked_when_the_code_differs_from_it` tests the real function on a temporary repository |
+| The test of `stream` passed when the stage name was ignored | Jobs of equal length that differ only in the stage were added |
+| Nothing tested that a failed stage leaves no log line | `test_a_stage_that_failed_is_not_logged_and_runs_again_without_force` |
+| `-dirty` was one name for every state of uncommitted code, and the commit was read only before a stage ran | The mark carries a hash of the changes, and `run_stage` refuses to record a stage when the code changed while it ran |
+| `stage_score` could stop halfway and leave new tables under an old `config.json` | `config.json` is removed first and written last |
+| `make study FORCE=0` forced; `make study` cannot resume after a failure | `FORCE=0` no longer forces; `AGENTS.md` says how to run the remaining stages |
+| The keys of `STAGE_FORECASTS` were not read | `write_forecasts` takes the stage and looks its file up |
+| `lightgbm.json` lacked the size of the training set, which is small at origin 34, where 6 of the 27 training days of a series have the full 28-day rolling window | The training days per series and those with a full window are stored and shown in the notebook |
+| The new error of `statsforecast_quantiles` could stop `stage_warm` after its 60,000-step fit, and its message did not say which condition fired | The local models run before the fit; one message per condition, each with a test |
+| `lightgbm_crossed_share` passed its test with `>=` in place of `>` | The test has a row with two equal quantiles |
+| The test of the tails table did not need the thirds of the horizon or the strata | It asserts both |
+| A tautological assertion on `warm_inputs_ahead`; an assertion that a setting is forwarded | Removed |
+| `lightgbm_rows` did not check that `train` ends before `ahead` starts | It raises, with a test |
+| Docstrings: a 7 in place of `PLAN_WINDOW`, a wrong "Raises" section, a guard credited to mlforecast | Corrected |
+
+Not adopted: a single prediction pass in `stage_lightgbm` for the forecast and the crossed share (the second pass costs seconds), and dropping the record of the `score` stage (every stage keeps the same record).

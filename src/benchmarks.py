@@ -11,7 +11,9 @@ clipped at zero and the quantiles of a row are sorted, so they do not cross.
 - `fit_lightgbm()` and `lightgbm_quantiles()`: one pooled LightGBM quantile
   model per level and forecast day through
   [mlforecast](https://nixtlaverse.nixtla.io/mlforecast), trained on the warm
-  series once and used for every set of inputs ahead.
+  series once and used for every set of inputs ahead. `lightgbm_rows()` builds
+  its training rows and `lightgbm_crossed_share()` measures what the sorting
+  of the quantiles repairs.
 - `chronos_quantiles()`: [Chronos-2](https://github.com/amazon-science/chronos-forecasting)
   without training, with or without the inputs and the warm series.
 - `population_quantiles()`: the sales of the warm series on the same weekday, a
@@ -22,6 +24,7 @@ LightGBM and torch must not be loaded in one process on macOS, so
 `fit_lightgbm()` and `chronos_quantiles()` run in separate processes.
 """
 
+from itertools import pairwise
 from typing import Any, NamedTuple, cast
 
 import polars as pl
@@ -54,6 +57,12 @@ CHRONOS_MODEL = "amazon/chronos-2"
 CHRONOS_REVISION = "29ec3766d36d6f73f0696f85560a422f50e8498c"
 """The commit of `CHRONOS_MODEL` the study uses."""
 
+CHRONOS_REPEATED = "Chronos-2 + covariates + cross-learning, last inputs repeated"
+"""Method name of cross-learning Chronos-2 when the warm series get their last inputs again."""
+
+CHRONOS_AHEAD = "Chronos-2 + covariates + cross-learning, inputs ahead"
+"""Method name of cross-learning Chronos-2 when the warm series get their inputs ahead."""
+
 _HALF = 0.5
 _MIN_CONTEXT = 3
 _MIN_CONTEXT_FITTED = 7
@@ -68,6 +77,12 @@ def _empty_forecast() -> pl.DataFrame:
 def _check_ahead(ahead: pl.DataFrame) -> None:
     if ahead["y"].null_count() != ahead.height:
         msg = "ahead must not hold sales: pass the frame of src.data.inputs_ahead"
+        raise ValueError(msg)
+
+
+def _check_same_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
+    if set(train["unique_id"].unique()) != set(ahead["unique_id"].unique()):
+        msg = "the inputs ahead of the warm series must cover the series of train, and no other"
         raise ValueError(msg)
 
 
@@ -123,7 +138,9 @@ def statsforecast_quantiles(
     """Forecast each series with local statsforecast models fitted on its context window.
 
     The models depend on the number of context days ``k``, because the others
-    raise or return intervals of zero width on short windows:
+    raise or return intervals of zero width on short windows. The set is fixed
+    per ``k``, so a comparison between context lengths or forecast origins
+    never loses a model without a trace:
 
     - ``k >= 3``: ``Naive`` and ``HistoricAverage``;
     - ``k >= 7``: also ``AutoETS`` and ``AutoTheta``, without a season when
@@ -150,9 +167,15 @@ def statsforecast_quantiles(
     -------
     polars.DataFrame
         The forecasts in the `src.data.FORECAST_SCHEMA` layout, ``method`` being
-        the model name. A model is left out if its forecast holds a missing
-        value or if its 90% interval has zero width on every row. The frame is
-        empty for ``k < 3``.
+        the model name. The frame is empty for ``k < 3``. A single series can
+        still get an interval of zero width (three equal sales, for one):
+        `src.evaluation.score_forecasts` marks those rows.
+
+    Raises
+    ------
+    ValueError
+        If the forecast of a model holds a missing value, or if its 90%
+        interval has zero width on every row.
     """
     from statsforecast import StatsForecast
 
@@ -170,10 +193,18 @@ def statsforecast_quantiles(
             ],
         )
         values = pl.col(QUANTILE_COLUMNS)
-        missing = quantiles.select(pl.any_horizontal(values.is_null() | values.is_nan()).any())
-        has_width = (quantiles[QUANTILE_COLUMNS[-1]] > quantiles[QUANTILE_COLUMNS[0]]).any()
-        if missing.item() or not has_width:
-            continue
+        missing = quantiles.filter(pl.any_horizontal(values.is_null() | values.is_nan()))
+        days = context["ds"].n_unique()
+        if missing.height > 0:
+            series = missing["unique_id"].unique().sort().head(3).to_list()
+            msg = (
+                f"{name} returned {missing.height} forecast rows with a missing value "
+                f"from {days} context days (first series: {series})"
+            )
+            raise ValueError(msg)
+        if not (quantiles[QUANTILE_COLUMNS[-1]] > quantiles[QUANTILE_COLUMNS[0]]).any():
+            msg = f"{name} returned no interval with a width from {days} context days"
+            raise ValueError(msg)
         frames.append(_quantile_frame(quantiles, name))
     return _validated(pl.concat(frames))
 
@@ -215,11 +246,67 @@ class LightGBMFit(NamedTuple):
     context_days: int
 
 
+def lightgbm_rows(
+    train: pl.DataFrame, ahead: pl.DataFrame, *, k: int, information: Information
+) -> pl.DataFrame:
+    """Build the training rows of `fit_lightgbm()`: the sales and the inputs a forecast reads.
+
+    The row of day ``t`` of a warm series holds its sales and, in the lead
+    columns ``<input>_lead<j>``, the availability and the four regression
+    features of the days ``t`` to ``t + horizon - 1``. A forecast is served
+    every one of these inputs, so the rows of the last days before the origin
+    read the inputs of the forecast days from ``ahead``. ``ahead`` holds no
+    sales, and its rows are cut again once the leads are built, so no sales of
+    a forecast day enter a model.
+
+    The availability leads are what a forecast made on day ``t`` would read.
+    Under ``"realized"`` that is the recorded availability of the days ``t``
+    to ``t + horizon - 1``. Under ``"planned"`` it is the mean availability of
+    the ``min(k, PLAN_WINDOW)`` days before ``t``, the plan of
+    `src.data.inputs_ahead`; the availability of ``ahead`` is then not read.
+
+    Parameters
+    ----------
+    train
+        The warm series, every day before the forecast origin.
+    ahead
+        The inputs of the forecast days of the same series
+        (`src.data.inputs_ahead`). The horizon is its number of dates.
+    k
+        Number of context days of the series to forecast.
+    information
+        The information set of the forecasts the model will make.
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per warm series and day before the origin, with the columns
+        ``unique_id``, ``ds``, ``y`` and the lead columns. No lead is null,
+        except the planned availability of the first day of a series.
+
+    Raises
+    ------
+    ValueError
+        If ``ahead`` holds sales, does not cover the series of ``train``, or
+        starts on or before the last day of ``train``.
+    """
+    _check_ahead(ahead)
+    _check_same_series(train, ahead)
+    origin = ahead.select(pl.col("ds").min()).item()
+    if train.select(pl.col("ds").max()).item() >= origin:
+        msg = "train must end before the first day of ahead"
+        raise ValueError(msg)
+    columns = ["unique_id", "ds", "y", *COVARIATES]
+    days = pl.concat([train.select(columns), ahead.select(columns)])
+    plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
+    return _with_leads(days, ahead["ds"].n_unique(), plan_days).filter(pl.col("ds") < origin)
+
+
 def fit_lightgbm(
     train: pl.DataFrame,
+    ahead: pl.DataFrame,
     *,
     k: int,
-    horizon: int,
     information: Information,
     n_estimators: int = 100,
     n_jobs: int = 4,
@@ -228,8 +315,8 @@ def fit_lightgbm(
     """Fit LightGBM quantile models on the warm series through mlforecast.
 
     The forecast is direct: mlforecast fits one model per quantile level and
-    forecast day (``max_horizon``), all on one feature row per series and day.
-    The row of day ``t`` holds
+    forecast day (``max_horizon``), 19 times 14 or 266 models in the study, all
+    on one feature row per series and day. The row of day ``t`` holds
 
     - the sales of the ``min(k, 7)`` days before ``t`` and their mean over the
       ``min(k, 28)`` days before ``t``, so a context of ``k`` days fills every
@@ -237,26 +324,28 @@ def fit_lightgbm(
       there are, so the long window does not remove training rows;
     - the weekday of ``t``;
     - the availability and the four regression features of the days ``t`` to
-      ``t + horizon - 1`` (the lead columns).
+      ``t + horizon - 1`` (the lead columns of `lightgbm_rows()`).
 
     The model of forecast day ``j`` learns the sales of day ``t + j`` from that
-    row. A lead column is null where its day falls after the last day of
-    ``train``; LightGBM treats it as missing.
+    row. It reads the inputs of the forecast days and of no day before them:
+    the availability of the context days enters only through the sales.
 
-    The training rows read the availability a forecast made on day ``t`` would
-    read. Under ``"realized"`` that is the recorded availability of the days
-    ``t`` to ``t + horizon - 1``. Under ``"planned"`` it is the mean
-    availability of the ``min(k, PLAN_WINDOW)`` days before ``t``, the plan of
-    `src.data.inputs_ahead`, so the model is trained on what it is served.
+    Every hyperparameter of LightGBM except ``n_estimators`` is the default of
+    the library (31 leaves, learning rate 0.1, at least 20 rows per leaf). The
+    study tunes none of them, and it does not tune the model under test either.
+    The 19 levels are fitted one by one, so the quantiles of a row can cross:
+    `lightgbm_quantiles()` sorts them and `lightgbm_crossed_share()` counts the
+    rows this changes.
 
     Parameters
     ----------
     train
         The warm series, every day before the forecast origin.
+    ahead
+        The inputs of the forecast days of the same series
+        (`src.data.inputs_ahead`). The horizon is its number of dates.
     k
         Number of context days of the series to forecast.
-    horizon
-        Number of forecast days.
     information
         The information set of the forecasts the model will make.
     n_estimators
@@ -271,6 +360,11 @@ def fit_lightgbm(
     LightGBMFit or None
         The fitted models. ``None`` for ``k = 0``: mlforecast forecasts a new
         series from rows of that series and cannot forecast one without rows.
+
+    Raises
+    ------
+    ValueError
+        If ``ahead`` holds sales or does not cover the series of ``train``.
     """
     if k == 0:
         return None
@@ -298,10 +392,29 @@ def fit_lightgbm(
         lag_transforms=rolling_mean,
         date_features=["weekday"],
     )
-    plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
-    rows = _with_leads(train, horizon, plan_days)
-    forecaster.fit(rows, static_features=[], max_horizon=horizon)
+    rows = lightgbm_rows(train, ahead, k=k, information=information)
+    forecaster.fit(rows, static_features=[], max_horizon=ahead["ds"].n_unique())
     return LightGBMFit(forecaster=forecaster, context_days=k)
+
+
+def _lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame) -> pl.DataFrame:
+    """Predict the quantile columns as the models give them: neither clipped nor sorted."""
+    _check_ahead(ahead)
+    k, horizon = context["ds"].n_unique(), ahead["ds"].n_unique()
+    fitted = (model.context_days, model.forecaster.ts.max_horizon)
+    if (k, horizon) != fitted:
+        msg = (
+            f"the model was fitted for {fitted[0]} context days and {fitted[1]} forecast days, "
+            f"got {k} and {horizon}"
+        )
+        raise ValueError(msg)
+    origin = ahead.select(pl.col("ds").min()).item()
+    cold = _with_leads(pl.concat([context, ahead]), horizon)
+    return model.forecaster.predict(
+        h=horizon,
+        new_df=cold.filter(pl.col("ds") < origin),
+        X_df=cold.filter(pl.col("ds") == origin).drop("y"),
+    )
 
 
 def lightgbm_quantiles(
@@ -341,22 +454,42 @@ def lightgbm_quantiles(
     _check_ahead(ahead)
     if model is None or context.height == 0:
         return _empty_forecast()
-    k, horizon = context["ds"].n_unique(), ahead["ds"].n_unique()
-    fitted = (model.context_days, model.forecaster.ts.max_horizon)
-    if (k, horizon) != fitted:
-        msg = (
-            f"the model was fitted for {fitted[0]} context days and {fitted[1]} forecast days, "
-            f"got {k} and {horizon}"
-        )
-        raise ValueError(msg)
-    origin = ahead.select(pl.col("ds").min()).item()
-    cold = _with_leads(pl.concat([context, ahead]), horizon)
-    raw = model.forecaster.predict(
-        h=horizon,
-        new_df=cold.filter(pl.col("ds") < origin),
-        X_df=cold.filter(pl.col("ds") == origin).drop("y"),
+    return _validated(_quantile_frame(_lightgbm_raw(model, context, ahead), "LightGBM"))
+
+
+def lightgbm_crossed_share(
+    model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame
+) -> float:
+    """Measure how often the quantiles of the LightGBM models cross before they are sorted.
+
+    Parameters
+    ----------
+    model
+        The fitted model of `fit_lightgbm()`.
+    context
+        The context windows of the series to forecast, as in
+        `lightgbm_quantiles()`.
+    ahead
+        The inputs of the forecast days of the same series.
+
+    Returns
+    -------
+    float
+        The share of forecast rows (series and day) in which a quantile of a
+        higher level lies below one of a lower level. Sorting changes these
+        rows and no other, and it can only lower their pinball loss.
+
+    Raises
+    ------
+    ValueError
+        If ``ahead`` holds sales, or if the number of context days or of
+        forecast days differs from the one the model was fitted for.
+    """
+    raw = _lightgbm_raw(model, context, ahead)
+    crossed = pl.any_horizontal(
+        [pl.col(low) > pl.col(high) for low, high in pairwise(QUANTILE_COLUMNS)]
     )
-    return _validated(_quantile_frame(raw, "LightGBM"))
+    return float(raw.select(crossed.mean()).item())
 
 
 def load_chronos() -> Any:
@@ -398,11 +531,12 @@ def chronos_quantiles(
     pipeline: Any,
     covariates: bool,
     train: pl.DataFrame | None = None,
+    train_ahead: pl.DataFrame | None = None,
     batch_size: int = 100,
 ) -> pl.DataFrame:
     """Forecast with Chronos-2, without training.
 
-    There are three variants:
+    There are four variants:
 
     - ``covariates=False``: the model reads the sales of the context window
       only. Method ``"Chronos-2"``.
@@ -414,12 +548,20 @@ def chronos_quantiles(
       the model shares information across the series of a batch. The cold
       series are spread evenly among the warm ones, so every batch that holds
       a cold series also holds warm series. Only the forecasts of the series
-      of ``context`` are returned. Method
-      ``"Chronos-2 + covariates + cross-learning"``.
+      of ``context`` are returned.
 
-    Chronos-2 requires the future covariates of every series of a call. For
-    the warm series they are their values on the last day of ``train``,
-    repeated over the horizon. The forecasts of the warm series are discarded.
+    Chronos-2 requires the future covariates of every series of a call, so the
+    cross-learning variant comes in two forms, which differ in the future
+    covariates of the warm series:
+
+    - without ``train_ahead`` they are the values of the last day of
+      ``train``, repeated over the horizon. These are not the inputs of the
+      forecast days: every warm series carries the weekday effects, the
+      holiday flag and the availability of one day for the whole horizon.
+      Method `CHRONOS_REPEATED`;
+    - with ``train_ahead`` they are that frame, the inputs of the forecast
+      days of the warm series under the information set of the forecast.
+      Method `CHRONOS_AHEAD`.
 
     Parameters
     ----------
@@ -437,6 +579,10 @@ def chronos_quantiles(
     train
         The warm series, every day before the forecast origin. Requires
         ``covariates=True``.
+    train_ahead
+        The inputs of the forecast days of the series of ``train``
+        (`src.data.inputs_ahead`), on the dates of ``ahead``. Requires
+        ``train``.
     batch_size
         Number of time series per batch, where every covariate counts as one
         series. With cross-learning the forecasts depend on it.
@@ -450,12 +596,17 @@ def chronos_quantiles(
     Raises
     ------
     ValueError
-        If ``ahead`` holds sales, or if ``train`` is given with
-        ``covariates=False``.
+        If ``ahead`` or ``train_ahead`` holds sales, if ``train`` is given
+        with ``covariates=False``, if ``train_ahead`` is given without
+        ``train``, or if it does not cover the series of ``train`` on the
+        dates of ``ahead``.
     """
     _check_ahead(ahead)
     if train is not None and not covariates:
         msg = "train requires covariates=True"
+        raise ValueError(msg)
+    if train_ahead is not None and train is None:
+        msg = "train_ahead requires train"
         raise ValueError(msg)
     if context.height == 0:
         return _empty_forecast()
@@ -466,13 +617,22 @@ def chronos_quantiles(
     if train is not None:
         origin = ahead.select(pl.col("ds").min()).item()
         warm = train.filter(pl.col("ds") < origin).sort("unique_id", "ds")
-        last_inputs = warm.group_by("unique_id", maintain_order=True).last()
-        warm_future = last_inputs.select("unique_id", *columns).join(
-            ahead.select(pl.col("ds").unique()), how="cross"
-        )
+        if train_ahead is None:
+            last_inputs = warm.group_by("unique_id", maintain_order=True).last()
+            warm_future = last_inputs.select("unique_id", *columns).join(
+                ahead.select(pl.col("ds").unique()), how="cross"
+            )
+            method = CHRONOS_REPEATED
+        else:
+            _check_ahead(train_ahead)
+            _check_same_series(warm, train_ahead)
+            if not train_ahead["ds"].unique().sort().equals(ahead["ds"].unique().sort()):
+                msg = "train_ahead must hold the dates of ahead"
+                raise ValueError(msg)
+            warm_future = train_ahead
+            method = CHRONOS_AHEAD
         past = _interleave(past, warm.select(past.columns))
         future = pl.concat([future, warm_future.select(future.columns)])
-        method = "Chronos-2 + covariates + cross-learning"
     raw = pipeline.predict_df(
         past.to_pandas(),
         future_df=future.to_pandas() if covariates else None,

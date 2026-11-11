@@ -10,13 +10,16 @@ The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
 notebook loads go to ``results/origin_<n>/``.
 
-The study has two origins. Every design choice is made at the development
-origin (day 62). The final origin (day 76) is run once with the frozen
-`Config`. ``lightgbm`` and ``chronos`` must run in separate processes: on macOS
-LightGBM and torch load two OpenMP runtimes and crash each other.
+The study has four origins (`CONFIGS`). Design choices are made at the
+development origin (day 62). ``lightgbm`` and ``chronos`` must run in separate
+processes: on macOS LightGBM and torch load two OpenMP runtimes and crash each
+other.
 
 Every stage records the commit and the configuration it ran with. ``score``
-refuses to write the tables if the stages disagree.
+refuses to write the tables if a record is missing or if the stages disagree.
+Every stage run also adds a line to ``results/origin_<n>/runs.jsonl``, which is
+committed. At an origin other than the development origin, a stage that is
+already in that log runs again only with ``--force``, and the log says so.
 """
 
 import os
@@ -27,8 +30,9 @@ import argparse
 import json
 import subprocess
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial, reduce
+from hashlib import sha256
 from itertools import product
 from pathlib import Path
 from time import perf_counter
@@ -58,8 +62,12 @@ from src.amortizer import (
 from src.benchmarks import (
     CHRONOS_MODEL,
     CHRONOS_REVISION,
+    COVARIATES,
+    MAX_LAG,
+    MAX_ROLLING_WINDOW,
     chronos_quantiles,
     fit_lightgbm,
+    lightgbm_crossed_share,
     lightgbm_quantiles,
     load_chronos,
     population_quantiles,
@@ -67,6 +75,7 @@ from src.benchmarks import (
 )
 from src.data import (
     FORECAST_SCHEMA,
+    PLAN_WINDOW,
     PanelArrays,
     build_panel,
     context_window,
@@ -91,15 +100,28 @@ ALL_CONTEXTS = "all"
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
 
+REPOSITORY = Path(__file__).resolve().parents[1]
+"""Root of the repository, where git is asked for the commit of the code."""
+
+STAGE_FORECASTS = {
+    "amortized": "amortized",
+    "refit": "svi",
+    "nixtla": "nixtla",
+    "lightgbm": "lightgbm",
+    "chronos": "chronos",
+}
+"""The forecast file, without its suffix, that each forecasting stage writes."""
+
 
 @dataclass(frozen=True)
 class Config:
-    """The settings of one origin. Frozen in a commit before the final origin is run."""
+    """The settings of one origin, frozen in a commit before the origin is run."""
 
     origin: int
     dynamics: tuple[Dynamics, ...]
-    network_seeds: int
-    svi_seeds: int
+    development: bool = False
+    network_seeds: int = 5
+    svi_seeds: int = 3
     split_seed: int = 20_261_110
     n_series: int = 1_000
     n_cold: int = 200
@@ -116,6 +138,7 @@ class Config:
     check_simulations: int = 2_000
     epochs: int = 40
     batch_size: int = 256
+    chronos_batch_size: int = 100
     bootstrap_resamples: int = 10_000
 
     @property
@@ -133,16 +156,17 @@ TREATMENTS: tuple[Dynamics, ...] = ("fitted", "base")
 """The two treatments of the dynamics coordinates of the population prior."""
 
 CONFIGS = {
-    62: Config(origin=62, dynamics=("base", "fitted"), network_seeds=2, svi_seeds=1),
-    76: Config(origin=76, dynamics=("base",), network_seeds=5, svi_seeds=3),
+    34: Config(origin=34, dynamics=("base",)),
+    48: Config(origin=48, dynamics=("base",)),
+    62: Config(origin=62, dynamics=("base", "fitted"), development=True),
+    76: Config(origin=76, dynamics=("base",)),
 }
-"""The settings of the development and of the final origin.
+"""The settings of the four forecast origins, whose forecast windows do not overlap.
 
-The development origin ran both treatments of the dynamics. The base treatment
-scored better on the primary endpoint. Its coverage by third of the horizon,
-pooled over the context lengths, was 95%, 93% and 93%, where the fitted
-treatment fell from 91% to 74%. It is the first, reported one, and the only
-one of the final origin.
+Day 62 is the development origin: it runs both treatments of the dynamics, and
+its stages may be run again without ``--force``. The first treatment of
+``dynamics`` is the reported one, and the only one of the other origins. The
+notebook tells how the base treatment was chosen (*The history of this study*).
 """
 
 
@@ -164,7 +188,7 @@ def load_study(cfg: Config) -> Study:
     warm = panel.filter(pl.col("split") == "warm")
     train = warm.filter(pl.col("ds") < origin)
     arrays = to_arrays(train)
-    last_week = context_window(warm, origin, 7)
+    last_week = context_window(warm, origin, PLAN_WINDOW)
     return Study(
         panel=panel,
         origin=origin,
@@ -181,7 +205,8 @@ def stream(cfg: Config, stage: str, *job: int) -> Array:
     Parameters
     ----------
     cfg
-        The configuration. Its ``split_seed`` seeds every key.
+        The configuration. Its ``split_seed`` seeds every key, and its origin
+        is folded in first, so two origins share no key.
     stage
         Name of the stage.
     job
@@ -193,8 +218,15 @@ def stream(cfg: Config, stage: str, *job: int) -> Array:
         A key that no other job of the study uses.
     """
     return reduce(
-        random.fold_in, (list(STAGES).index(stage), *job), random.PRNGKey(cfg.split_seed)
+        random.fold_in,
+        (cfg.origin, list(STAGES).index(stage), *job),
+        random.PRNGKey(cfg.split_seed),
     )
+
+
+def integer_seed(key: Array) -> int:
+    """Draw from a random key the integer seed that Keras and BayesFlow take."""
+    return int(random.randint(key, (), 0, 2**31 - 1))
 
 
 def write_json(path: Path, content: dict) -> None:
@@ -203,25 +235,43 @@ def write_json(path: Path, content: dict) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n")
 
 
-def git(*arguments: str) -> str:
-    """Run a git command in the repository and return its output."""
+def git(*arguments: str, root: Path = REPOSITORY) -> str:
+    """Run a git command in a repository and return its output."""
     return subprocess.run(  # noqa: S603
-        ["git", *arguments],  # noqa: S607
+        ["git", "-C", str(root), *arguments],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
     ).stdout.strip()
 
 
-def current_commit() -> str:
+def current_commit(root: Path = REPOSITORY) -> str:
     """Return the last commit that changed the code, marked when the code differs from it.
 
     The code is the package, the scripts and the locked dependencies. A commit
     that changes only tests, the notebook or the documentation leaves it as is.
+    The commit is read from the history, so a shallow clone, whose first commit
+    holds every file, gives another one than a full clone.
+
+    Parameters
+    ----------
+    root
+        Root of the repository.
+
+    Returns
+    -------
+    str
+        The hash of the commit. If a file of the code is changed, added or not
+        tracked, ``-dirty-`` and a hash of the changes follow, so that two
+        states of uncommitted code get two names.
     """
     code = ("src", "scripts", "pyproject.toml", "uv.lock")
-    changed = git("status", "--porcelain", "--untracked-files=no", "--", *code)
-    return git("log", "-1", "--format=%H", "--", *code) + ("-dirty" if changed else "")
+    commit = git("log", "-1", "--format=%H", "--", *code, root=root)
+    changed = git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
+    if not changed:
+        return commit
+    difference = git("diff", "HEAD", "--", *code, root=root)
+    return f"{commit}-dirty-{sha256((changed + difference).encode()).hexdigest()[:8]}"
 
 
 def provenance(cfg: Config) -> dict:
@@ -229,8 +279,14 @@ def provenance(cfg: Config) -> dict:
     return json.loads(json.dumps(asdict(cfg))) | {"commit": current_commit()}
 
 
+def run_log(cfg: Config) -> list[dict]:
+    """Read the log of the stage runs of an origin, oldest first."""
+    path = cfg.results / "runs.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
 def stage_seconds(cfg: Config) -> dict[str, float]:
-    """Return the run time of the recorded stages, after checking where they come from.
+    """Return the run time of the stages, after checking where their outputs come from.
 
     Parameters
     ----------
@@ -240,17 +296,22 @@ def stage_seconds(cfg: Config) -> dict[str, float]:
     Returns
     -------
     dict
-        Seconds of every stage that `main()` recorded, ``score`` excluded.
+        Seconds of every stage but ``score``, as `run_stage()` recorded them.
 
     Raises
     ------
     RuntimeError
-        If a stage ran at another commit or with another configuration than
-        the current ones.
+        If a stage has no record, if a stage ran at another commit or with
+        another configuration than the current ones, or if the stored forecast
+        files are not exactly those of `STAGE_FORECASTS`.
     """
     expected = provenance(cfg)
-    paths = sorted((cfg.outputs / "stages").glob("*.json"))
-    records = {path.stem: json.loads(path.read_text()) for path in paths if path.stem != "score"}
+    paths = {name: cfg.outputs / "stages" / f"{name}.json" for name in STAGES if name != "score"}
+    missing = [name for name, path in paths.items() if not path.exists()]
+    if missing:
+        msg = f"the stages {missing} have no record: run them with this script"
+        raise RuntimeError(msg)
+    records = {name: json.loads(path.read_text()) for name, path in paths.items()}
     stale = [
         name
         for name, record in records.items()
@@ -258,6 +319,10 @@ def stage_seconds(cfg: Config) -> dict[str, float]:
     ]
     if stale:
         msg = f"the stages {stale} ran at another commit or configuration: run them again"
+        raise RuntimeError(msg)
+    stored = sorted(path.stem for path in (cfg.outputs / "forecasts").glob("*.parquet"))
+    if stored != sorted(STAGE_FORECASTS.values()):
+        msg = f"the forecast files {stored} are not those of the stages: {STAGE_FORECASTS}"
         raise RuntimeError(msg)
     return {name: record["seconds"] for name, record in records.items()}
 
@@ -304,15 +369,70 @@ def cold_windows(
     return context, ahead
 
 
+def warm_inputs_ahead(study: Study, cfg: Config) -> dict[str, pl.DataFrame]:
+    """Cut the inputs of the forecast days of the warm series, as a forecast would read them.
+
+    They are built like those of a cold series (`cold_windows`), from the last
+    `PLAN_WINDOW` days of each warm series. Under planned availability a warm
+    series carries the mean availability of those days, where a cold series
+    with a shorter context carries the mean of its context.
+
+    Parameters
+    ----------
+    study
+        The panel of the origin.
+    cfg
+        The configuration of the origin.
+
+    Returns
+    -------
+    dict
+        The inputs of the forecast days of the warm series under each
+        information set, without sales.
+    """
+    warm = study.panel.filter(pl.col("split") == "warm")
+    context = context_window(warm, study.origin, PLAN_WINDOW)
+    future = forecast_window(warm, study.origin, cfg.horizon)
+    return {
+        information: inputs_ahead(context, future, information, study.default_availability)
+        for information in INFORMATION
+    }
+
+
+def repeated_input_mismatch(train: pl.DataFrame, ahead: pl.DataFrame) -> dict[str, float]:
+    """Measure how far the last inputs of a series are from the inputs of its forecast days.
+
+    Parameters
+    ----------
+    train
+        The series, every day before the forecast origin.
+    ahead
+        The inputs of the forecast days of the same series.
+
+    Returns
+    -------
+    dict
+        Per input of `src.benchmarks.COVARIATES`, the share of the cells of
+        ``ahead`` (series and day) whose value differs from the value of the
+        last day of ``train`` of the same series.
+    """
+    last = train.sort("unique_id", "ds").group_by("unique_id", maintain_order=True).last()
+    both = ahead.join(last.select("unique_id", *COVARIATES), on="unique_id", suffix="_last")
+    return {
+        name: float(both.select((pl.col(name) != pl.col(f"{name}_last")).mean()).item())
+        for name in COVARIATES
+    }
+
+
 def label(frame: pl.DataFrame, **columns: str | int) -> pl.DataFrame:
     """Validate a forecast frame and add the columns that identify its run."""
     frame = FORECAST_SCHEMA.validate(frame)
     return frame.with_columns([pl.lit(value).alias(name) for name, value in columns.items()])
 
 
-def write_forecasts(cfg: Config, name: str, frames: list[pl.DataFrame]) -> None:
-    """Store the forecasts of one stage."""
-    path = cfg.outputs / "forecasts" / f"{name}.parquet"
+def write_forecasts(cfg: Config, stage: str, frames: list[pl.DataFrame]) -> None:
+    """Store the forecasts of one stage in its file of `STAGE_FORECASTS`."""
+    path = cfg.outputs / "forecasts" / f"{STAGE_FORECASTS[stage]}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
     pl.concat(frames, how="diagonal_relaxed").write_parquet(path)
 
@@ -341,20 +461,29 @@ def stage_panel(cfg: Config) -> None:
     panel.write_parquet(cfg.outputs / "panel.parquet")
     study = load_study(cfg)
     train = panel.filter(pl.col("ds") < study.origin)
+    cold = panel.filter(pl.col("split") == "cold")
     products = panel.group_by("product_id").agg(pl.col("unique_id").n_unique().alias("series"))
     top_five = products.sort("series", descending=True).head(5)["series"].sum()
+    cold_products = cold.group_by("product_id").agg(pl.col("unique_id").n_unique().alias("series"))
+    cold_top_five = cold_products.sort("series", descending=True).head(5)["series"].sum()
     write_json(
         cfg.results / "panel.json",
         {
             "series": panel["unique_id"].n_unique(),
             "warm": panel.filter(pl.col("split") == "warm")["unique_id"].n_unique(),
-            "cold": panel.filter(pl.col("split") == "cold")["unique_id"].n_unique(),
+            "cold": cold["unique_id"].n_unique(),
             "stores": panel["store_id"].n_unique(),
             "products": panel["product_id"].n_unique(),
             "share_of_series_in_top_five_products": top_five / panel["unique_id"].n_unique(),
+            "cold_products": cold_products.height,
+            "share_of_cold_series_in_top_five_products": cold_top_five
+            / cold["unique_id"].n_unique(),
             "first_day": str(panel["ds"].min()),
             "origin": str(study.origin),
             "last_day": str(panel["ds"].max()),
+            "post_launch_days_before_origin": train.filter(pl.col("post_launch") > 0)[
+                "ds"
+            ].n_unique(),
             "share_zero_sales_days": float((train["y"].to_numpy() == 0).mean()),
             "share_days_availability_below_half": float(
                 (train["availability"].to_numpy() < 0.5).mean()
@@ -374,6 +503,7 @@ def stage_panel(cfg: Config) -> None:
 def stage_warm(cfg: Config) -> None:
     """Fit the warm panel under the base prior and check its forecast of the warm series."""
     study = load_study(cfg)
+    local_forecasts = statsforecast_quantiles(warm_history(study), cfg.horizon)
     model = partial(panel_model, prior=base_prior(), scale=study.scale)
     key_fit, key_forecast = random.split(stream(cfg, "warm"))
     fit = fit_panel(
@@ -413,7 +543,7 @@ def stage_warm(cfg: Config) -> None:
     forecasts = pl.concat(
         [
             quantile_forecast(draws, study.warm.unique_id, study.warm_ahead.ds, "panel model"),
-            statsforecast_quantiles(warm_history(study), cfg.horizon),
+            local_forecasts,
         ]
     )
     scores = (
@@ -525,7 +655,8 @@ def train_job(cfg: Config, dynamics: Dynamics, seed: int) -> dict:
         sets = {name: stored[name] for name in stored.files}
     training = {name[len("train_") :]: v for name, v in sets.items() if name.startswith("train_")}
     held_out = {name[len("val_") :]: v for name, v in sets.items() if name.startswith("val_")}
-    workflow = build_workflow(seed=seed)
+    key = stream(cfg, "train", TREATMENTS.index(dynamics), seed)
+    workflow = build_workflow(seed=integer_seed(key))
     start = perf_counter()
     history = train(workflow, training, held_out, epochs=cfg.epochs, batch_size=cfg.batch_size)
     seconds = perf_counter() - start
@@ -538,11 +669,12 @@ def stage_train(cfg: Config) -> None:
 
     The first network is trained alone, so its wall time is free of contention
     and is the one the cost comparison uses. The others share the machine,
-    `JAX_WORKERS` at a time. The simulation time includes compilation.
+    `JAX_WORKERS` at a time, and their wall times are stored next to it. The
+    simulation time includes compilation.
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
-    summary = {}
+    summary: dict[str, dict] = {}
     for dynamics in cfg.dynamics:
         priors = {
             k: population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
@@ -593,6 +725,9 @@ def stage_train(cfg: Config) -> None:
         for epoch in range(cfg.epochs)
     ]
     pl.DataFrame(rows).write_parquet(cfg.results / "training.parquet")
+    for history in histories:
+        seconds = summary[history["dynamics"]].setdefault("training_seconds", {})
+        seconds[str(history["seed"])] = history["seconds"]
     summary[first[0]]["training_seconds_alone"] = histories[0]["seconds"]
     write_json(cfg.results / "training.json", summary)
 
@@ -672,7 +807,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
-    keys = random.split(stream(cfg, "checks", TREATMENTS.index(dynamics), k), 5)
+    keys = random.split(stream(cfg, "checks", TREATMENTS.index(dynamics), k), 6)
     series = np.asarray(
         random.choice(keys[0], study.warm.inputs.shape[-1], (cfg.check_simulations,))
     )
@@ -685,7 +820,13 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
 
     context, observed = network_inputs(windows.sales, context_inputs, k_max=cfg.k_max)
     estimator = load_estimator(cfg, dynamics, 0)
-    theta = sample_posterior(estimator, context, observed, num_draws=cfg.posterior_draws, seed=k)
+    theta = sample_posterior(
+        estimator,
+        context,
+        observed,
+        num_draws=cfg.posterior_draws,
+        seed=integer_seed(keys[5]),
+    )
     amortized = forecast_from_draws(keys[2], theta, inputs[:, k:])
 
     model = partial(panel_model, prior=prior)
@@ -849,10 +990,14 @@ def stage_amortized(cfg: Config) -> None:
                 context, ahead = cold_windows(study, cfg, k)
                 arrays = to_arrays(context)
                 network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
+                key_network, key = random.split(reduce(random.fold_in, (seed, k), keys[3]))
                 theta = sample_posterior(
-                    estimator, network, observed, num_draws=cfg.forecast_draws, seed=seed
+                    estimator,
+                    network,
+                    observed,
+                    num_draws=cfg.forecast_draws,
+                    seed=integer_seed(key_network),
                 )
-                key = reduce(random.fold_in, (seed, k), keys[3])
                 for information in INFORMATION:
                     future = to_arrays(ahead[information])
                     draws = forecast_from_draws(key, theta, future.inputs)
@@ -940,7 +1085,8 @@ def stage_timing(cfg: Config) -> None:
     estimator = load_estimator(cfg, dynamics, 0)
     context, ahead = cold_windows(study, cfg, k)
     series = context["unique_id"].unique().sort()
-    key_forecast, key_refit = random.split(stream(cfg, "timing"))
+    key_forecast, key_refit, key_network = random.split(stream(cfg, "timing"), 3)
+    network_seed = integer_seed(key_network)
     timings = {}
     for size in (1, series.len()):
         chosen = series.head(size).to_list()
@@ -952,7 +1098,7 @@ def stage_timing(cfg: Config) -> None:
         for _ in range(2):
             start = perf_counter()
             theta = sample_posterior(
-                estimator, network, observed, num_draws=cfg.forecast_draws, seed=0
+                estimator, network, observed, num_draws=cfg.forecast_draws, seed=network_seed
             )
             forecast_from_draws(key_forecast, theta, future.inputs)
             seconds["amortized"].append(perf_counter() - start)
@@ -1068,7 +1214,7 @@ def stage_refit(cfg: Config) -> None:
     results = Parallel(n_jobs=JAX_WORKERS)(
         delayed(refit_job)(cfg, dynamics, k, seed) for dynamics, k, seed in jobs
     )
-    write_forecasts(cfg, "svi", [frame for frames, _ in results for frame in frames])
+    write_forecasts(cfg, "refit", [frame for frames, _ in results for frame in frames])
     pl.DataFrame([record for _, record in results]).write_parquet(cfg.results / "refits.parquet")
 
 
@@ -1100,53 +1246,72 @@ def stage_lightgbm(cfg: Config) -> None:
     One model is fitted per context length and information set. There is no
     forecast without history, which mlforecast cannot give, and none from the
     full history: the sales features end at 28 days, so that forecast would
-    repeat the one from 28 days.
+    repeat the one from 28 days. Two things are stored per fit. The share of
+    forecast rows whose quantiles cross before they are sorted. And how much
+    the fit trains on: the days per warm series that keep a training row
+    (mlforecast drops the first ``min(k, 7)`` days, which lack a lag), and
+    how many of them have the full window of the rolling mean of
+    ``min(k, 28)`` days that every served row has.
     """
     study = load_study(cfg)
+    warm, warm_ahead = warm_history(study), warm_inputs_ahead(study, cfg)
     frames = []
+    crossed: dict[str, dict[str, float]] = {information: {} for information in INFORMATION}
     for k, information in product(cfg.contexts, INFORMATION):
         context, ahead = cold_windows(study, cfg, k)
-        model = fit_lightgbm(
-            warm_history(study), k=k, horizon=cfg.horizon, information=information
-        )
+        model = fit_lightgbm(warm, warm_ahead[information], k=k, information=information)
         forecasts = lightgbm_quantiles(model, context, ahead[information])
         frames.append(label(forecasts, information=information, dynamics="none", k=k, seed=0))
+        if model is not None:
+            crossed[information][str(k)] = lightgbm_crossed_share(
+                model, context, ahead[information]
+            )
     write_forecasts(cfg, "lightgbm", frames)
+    write_json(
+        cfg.results / "lightgbm.json",
+        {
+            "share_of_rows_with_crossed_quantiles": crossed,
+            "training_days_per_series": {
+                str(k): cfg.origin - min(k, MAX_LAG) for k in cfg.contexts
+            },
+            "training_days_with_a_full_rolling_window": {
+                str(k): cfg.origin - min(k, MAX_ROLLING_WINDOW) for k in cfg.contexts
+            },
+        },
+    )
 
 
 def stage_chronos(cfg: Config) -> None:
-    """Forecast with Chronos-2. Run in its own process."""
+    """Forecast with Chronos-2. Run in its own process.
+
+    The cross-learning variant is stored twice: with the last inputs of the
+    warm series repeated over the horizon, and with their inputs of the
+    forecast days. The share of cells in which the two differ is stored.
+    """
     study = load_study(cfg)
     pipeline = load_chronos()
+    warm, warm_ahead = warm_history(study), warm_inputs_ahead(study, cfg)
+    predict = partial(chronos_quantiles, pipeline=pipeline, batch_size=cfg.chronos_batch_size)
     frames = []
     for k in (*cfg.contexts, cfg.origin):
         context, ahead = cold_windows(study, cfg, k)
         common = {"dynamics": "none", "k": k, "seed": 0}
-        plain = chronos_quantiles(context, ahead["realized"], covariates=False, pipeline=pipeline)
+        plain = predict(context, ahead["realized"], covariates=False)
         for information in INFORMATION:
-            frames.append(label(plain, information=information, **common))
-            frames.append(
-                label(
-                    chronos_quantiles(
-                        context, ahead[information], covariates=True, pipeline=pipeline
-                    ),
-                    information=information,
-                    **common,
-                )
-            )
-            frames.append(
-                label(
-                    chronos_quantiles(
-                        context,
-                        ahead[information],
-                        covariates=True,
-                        train=warm_history(study),
-                        pipeline=pipeline,
-                    ),
-                    information=information,
-                    **common,
-                )
-            )
+            inputs = ahead[information]
+            variants = [
+                plain,
+                predict(context, inputs, covariates=True),
+                predict(context, inputs, covariates=True, train=warm),
+                predict(
+                    context,
+                    inputs,
+                    covariates=True,
+                    train=warm,
+                    train_ahead=warm_ahead[information],
+                ),
+            ]
+            frames += [label(variant, information=information, **common) for variant in variants]
     write_forecasts(cfg, "chronos", frames)
     write_json(
         cfg.results / "chronos.json",
@@ -1154,6 +1319,11 @@ def stage_chronos(cfg: Config) -> None:
             "model": CHRONOS_MODEL,
             "revision": CHRONOS_REVISION,
             "device": str(pipeline.model.device),
+            "batch_size": cfg.chronos_batch_size,
+            "share_of_warm_cells_where_the_repeated_input_differs": {
+                information: repeated_input_mismatch(warm, warm_ahead[information])
+                for information in INFORMATION
+            },
         },
     )
 
@@ -1163,14 +1333,22 @@ RUN = ["information", "dynamics", "method", "k", "seed"]
 
 
 def stage_score(cfg: Config) -> None:
-    """Score every stored forecast and write the tables the notebook loads."""
+    """Score every stored forecast and write the tables the notebook loads.
+
+    ``config.json``, which names the commit of the tables, is removed first and
+    written last: a run that stops halfway leaves tables without it.
+    """
     seconds = stage_seconds(cfg)
+    (cfg.results / "config.json").unlink(missing_ok=True)
     study = load_study(cfg)
     actuals = forecast_window(study.panel, study.origin, cfg.horizon).filter(
         pl.col("split") == "cold"
     )
     forecasts = pl.concat(
-        [pl.read_parquet(path) for path in sorted((cfg.outputs / "forecasts").glob("*.parquet"))],
+        [
+            pl.read_parquet(cfg.outputs / "forecasts" / f"{name}.parquet")
+            for name in sorted(STAGE_FORECASTS.values())
+        ],
         how="diagonal_relaxed",
     )
     names = [c for c in RUN if c != "method"]
@@ -1207,6 +1385,14 @@ def stage_score(cfg: Config) -> None:
         pl.col("crps").sum().alias("crps_sum"),
         pl.col("covered").sum().alias("covered"),
     ).sort(by_tercile).write_parquet(cfg.results / "scores_horizon.parquet")
+    by_tail = [*RUN, "tercile", "stratum", "lower_at_zero"]
+    cells.group_by(by_tail).agg(
+        pl.len().alias("cells"),
+        pl.col("covered").sum().alias("covered"),
+        pl.col("below").sum().alias("below"),
+        pl.col("above").sum().alias("above"),
+        pl.col("zero_width").sum().alias("zero_width"),
+    ).sort(by_tail).write_parquet(cfg.results / "scores_tails.parquet")
 
     primary = cfg.dynamics[0]
     mean_over_seeds = (
@@ -1292,20 +1478,70 @@ STAGES = {
 }
 
 
+def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
+    """Run one stage, record where it came from and add the run to the log of the origin.
+
+    The record (commit, configuration, seconds) goes to ``outputs/``, where
+    ``score`` checks it. The log line goes to ``results/origin_<n>/runs.jsonl``,
+    which is committed: it tells how often each stage of an origin ran, when,
+    and at which commit.
+
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+    stage
+        Name of the stage.
+    force
+        Run a stage that the log of the origin already holds. The development
+        origin does not need it.
+
+    Raises
+    ------
+    RuntimeError
+        If the stage is already in the log of an origin that is not the
+        development origin, and ``force`` is not set: the stage is not run. Or
+        if the code changed while the stage ran: the run is not recorded.
+    """
+    if not cfg.development and not force and any(run["stage"] == stage for run in run_log(cfg)):
+        msg = (
+            f"the stage {stage} of origin {cfg.origin} is already in "
+            f"{cfg.results / 'runs.jsonl'}: at this origin a stage runs once. "
+            "Run it again with --force, which the log will record."
+        )
+        raise RuntimeError(msg)
+    cfg.results.mkdir(parents=True, exist_ok=True)
+    record = provenance(cfg)
+    start = perf_counter()
+    STAGES[stage](cfg)
+    seconds = perf_counter() - start
+    if current_commit() != record["commit"]:
+        msg = f"the code changed while the stage {stage} ran: run it again"
+        raise RuntimeError(msg)
+    write_json(cfg.outputs / "stages" / f"{stage}.json", record | {"seconds": seconds})
+    line = {
+        "stage": stage,
+        "utc": datetime.now(UTC).isoformat(timespec="seconds"),
+        "commit": record["commit"],
+        "seconds": round(seconds, 1),
+        "forced": force,
+    }
+    with (cfg.results / "runs.jsonl").open("a") as log:
+        log.write(json.dumps(line) + "\n")
+
+
 def main() -> None:
-    """Parse the command line, run one stage and record where it came from."""
+    """Parse the command line and run one stage."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("stage", choices=STAGES)
     parser.add_argument("--origin", type=int, choices=CONFIGS, required=True)
-    arguments = parser.parse_args()
-    cfg = CONFIGS[arguments.origin]
-    cfg.results.mkdir(parents=True, exist_ok=True)
-    start = perf_counter()
-    STAGES[arguments.stage](cfg)
-    write_json(
-        cfg.outputs / "stages" / f"{arguments.stage}.json",
-        provenance(cfg) | {"seconds": perf_counter() - start},
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="run a stage again at an origin that is not the development origin",
     )
+    arguments = parser.parse_args()
+    run_stage(CONFIGS[arguments.origin], arguments.stage, force=arguments.force)
 
 
 if __name__ == "__main__":

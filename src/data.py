@@ -70,7 +70,8 @@ Information = Literal["planned", "realized"]
 """What a method knows about the availability of the forecast days.
 
 ``"realized"`` is the recorded availability. ``"planned"`` replaces it by the
-mean availability of the series' context window.
+mean availability of the series over the last `PLAN_WINDOW` days of its context
+window (`inputs_ahead()`).
 """
 
 RAW_SCHEMA = pa.DataFrameSchema(

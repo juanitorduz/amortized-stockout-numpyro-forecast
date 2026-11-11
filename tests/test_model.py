@@ -205,6 +205,23 @@ def test_the_sales_distribution_follows_the_documented_mean_and_noise() -> None:
     np.testing.assert_allclose(sales.scale, noise, rtol=1e-4)
 
 
+def test_the_slope_decays_by_its_damping_every_day() -> None:
+    """Damping 0.5, a slope of 1 before the window and a slope noise near zero."""
+    names = ("log_scale", *COORDINATES)
+    u = np.zeros((1, 2, len(names)), dtype=np.float32)
+    u[..., names.index("slope")] = 1.0
+    u[..., names.index("logit_slope_damping")] = 0.0
+    u[..., names.index("log_slope_scale")] = -30.0
+    u[..., names.index("log_drift_scale")] = -30.0
+    draw = simulate(random.PRNGKey(0), _inputs(duration=6, num_series=2), u=u)
+
+    halved = 0.5 ** np.arange(1, 7)
+    np.testing.assert_allclose(draw["slope"][0], np.tile(halved[:, None], (1, 2)), rtol=1e-5)
+    np.testing.assert_allclose(
+        draw["level"][0], np.tile(np.cumsum(halved)[:, None], (1, 2)), rtol=1e-5
+    )
+
+
 def test_a_known_scale_and_a_sampled_scale_give_the_same_likelihood() -> None:
     inputs = jnp.asarray(_inputs(duration=9, num_series=3))
     scale = jnp.array([2.0, 5.0, 11.0])

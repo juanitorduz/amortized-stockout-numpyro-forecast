@@ -107,6 +107,42 @@ def test_coverage_and_pit_count_the_levels_below_the_sales(
     assert (scores["covered"].item(), scores["pit"].item()) == (covered, pit)
 
 
+@pytest.mark.parametrize(
+    ("y", "expected"),
+    [
+        (2.0, {"covered": False, "below": True, "above": False}),
+        (5.0, {"covered": True, "below": False, "above": False}),
+        (95.0, {"covered": True, "below": False, "above": False}),
+        (96.0, {"covered": False, "below": False, "above": True}),
+    ],
+)
+def test_a_missed_interval_is_missed_from_below_or_from_above(
+    y: float, expected: dict[str, bool]
+) -> None:
+    """The quantiles of the draws are 5, 10, ..., 95."""
+    draws = np.linspace(0.0, 100.0, 1_001)[:, None, None]
+    scores = score_forecasts(quantile_forecast(draws, ["a"], DAYS[:1], "m"), _actuals(y))
+    assert scores.select(list(expected)).row(0, named=True) == expected
+    assert (scores["lower_at_zero"].item(), scores["zero_width"].item()) == (False, False)
+
+
+def test_an_interval_that_starts_at_zero_cannot_be_missed_from_below() -> None:
+    """Draws from -50 to 50: the quantiles up to the median are clipped at zero."""
+    draws = np.linspace(-50.0, 50.0, 1_001)[:, None, None]
+    forecast = quantile_forecast(draws, ["a"], DAYS[:1], "m")
+    for y, above in ((0.0, False), (45.0, False), (46.0, True)):
+        scores = score_forecasts(forecast, _actuals(y))
+        assert scores["lower_at_zero"].item()
+        assert (scores["below"].item(), scores["above"].item()) == (False, above)
+        assert scores["covered"].item() != above
+
+
+def test_a_point_forecast_has_an_interval_without_width() -> None:
+    scores = score_forecasts(_point_forecast(4.0), _actuals(4.0))
+    assert (scores["zero_width"].item(), scores["lower_at_zero"].item()) == (True, False)
+    assert score_forecasts(_point_forecast(0.0), _actuals(4.0))["lower_at_zero"].item()
+
+
 def test_sales_at_zero_tie_with_the_quantiles_clipped_at_zero() -> None:
     draws = np.linspace(-50.0, 50.0, 1_001)[:, None, None]
     scores = score_forecasts(quantile_forecast(draws, ["a"], DAYS[:1], "m"), _actuals(0.0))
@@ -193,6 +229,36 @@ def test_resampling_products_widens_the_interval_when_their_series_move_together
 
     assert by_product.difference == pytest.approx(by_series.difference)
     assert by_product.high - by_product.low > 2.0 * (by_series.high - by_series.low)
+
+
+def test_a_cluster_weighs_as_many_cells_as_it_holds() -> None:
+    """Three products of one series are worse by 3; one product of nine series is better by 1.
+
+    The mean over the 12 cells is zero. A resample that draws the large product
+    ``b`` times has the mean 3, 0, -12/20, -24/28 and -1 for ``b`` from 0 to 4,
+    with the probabilities 0.316, 0.422, 0.211, 0.047 and 0.004, so the
+    percentile interval runs from -24/28 to 3. A mean of the product means
+    would give the interval from 0 to 3.
+    """
+    difference = np.array([3.0] * 3 + [-1.0] * 9)
+    series_index = pl.col("unique_id").str.slice(1).cast(pl.Int64)
+    scores = _scores({"a": 5.0 + difference, "b": np.full(12, 5.0)}).with_columns(
+        series_index.clip(upper_bound=3).alias("product_id")
+    )
+    comparison = paired_bootstrap(scores, "a", "b", cluster="product_id", n_resamples=4_000)
+
+    assert comparison.difference == pytest.approx(0.0)
+    assert comparison.low == pytest.approx(-24.0 / 28.0)
+    assert comparison.high == pytest.approx(3.0)
+
+
+def test_the_interval_of_independent_cells_has_the_width_of_a_95_percent_interval() -> None:
+    rng = np.random.default_rng(5)
+    difference = rng.normal(0.0, 1.0, 400)
+    scores = _scores({"a": 5.0 + difference, "b": np.full(400, 5.0)})
+    comparison = paired_bootstrap(scores, "a", "b", n_resamples=4_000)
+    expected = 2 * 1.96 * difference.std(ddof=1) / np.sqrt(400)
+    assert comparison.high - comparison.low == pytest.approx(expected, rel=0.1)
 
 
 @pytest.mark.parametrize(

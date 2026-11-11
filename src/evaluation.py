@@ -105,14 +105,21 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     Returns
     -------
     polars.DataFrame
-        One row per method, series and day with the columns ``y``, ``crps``
-        (the approximation on 19 levels), ``covered`` (the sales lie in the
-        central 90% interval), ``pit`` (the number of quantile levels below
-        the sales, 0 to 19) and ``pit_ties`` (the number of levels equal to
-        the sales). For a calibrated forecast without ties ``pit`` is uniform
-        over its 20 values. Sales and quantiles clipped at zero tie at zero:
-        the PIT of such a cell lies anywhere from ``pit`` to
-        ``pit + pit_ties``.
+        One row per method, series and day with the columns
+
+        - ``y`` and ``crps`` (the approximation on 19 levels);
+        - ``covered``: the sales lie in the central 90% interval;
+        - ``below`` and ``above``: the sales lie under the 5% quantile, or
+          over the 95% quantile;
+        - ``lower_at_zero``: the 5% quantile is zero. Sales are never
+          negative, so such an interval can only be missed from above and
+          its nominal coverage is 95%, not 90%;
+        - ``zero_width``: the 5% and the 95% quantile are equal;
+        - ``pit`` (the number of quantile levels below the sales, 0 to 19)
+          and ``pit_ties`` (the number of levels equal to the sales). For a
+          calibrated forecast without ties ``pit`` is uniform over its 20
+          values. Sales and quantiles clipped at zero tie at zero: the PIT of
+          such a cell lies anywhere from ``pit`` to ``pit + pit_ties``.
 
     Raises
     ------
@@ -142,6 +149,10 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
             "y",
             (2.0 * pl.col("pinball")).alias("crps"),
             pl.col("y").is_between(pl.col(low), pl.col(high)).alias("covered"),
+            (pl.col("y") < pl.col(low)).alias("below"),
+            (pl.col("y") > pl.col(high)).alias("above"),
+            (pl.col(low) == 0.0).alias("lower_at_zero"),
+            (pl.col(low) == pl.col(high)).alias("zero_width"),
             pl.sum_horizontal([pl.col(name) < pl.col("y") for name in QUANTILE_COLUMNS])
             .cast(pl.Int32)
             .alias("pit"),

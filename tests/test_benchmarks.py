@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 from datetime import date, timedelta
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -12,18 +14,22 @@ from conftest import FIRST_DAY
 from scipy.stats import norm
 
 from src.benchmarks import (
+    CHRONOS_AHEAD,
+    CHRONOS_REPEATED,
     COVARIATES,
     LightGBMFit,
     _with_leads,
     chronos_quantiles,
     fit_lightgbm,
+    lightgbm_crossed_share,
     lightgbm_quantiles,
-    load_chronos,
+    lightgbm_rows,
     population_quantiles,
     statsforecast_quantiles,
 )
 from src.data import (
     PANEL_SCHEMA,
+    PLAN_WINDOW,
     QUANTILE_COLUMNS,
     QUANTILES,
     Information,
@@ -76,6 +82,26 @@ def _windows(
     ahead = inputs_ahead(context, forecast_window(cold, origin, horizon), "realized", 1.0)
     train = panel.filter(pl.col("split") == "warm", pl.col("ds") < origin)
     return train, context, ahead
+
+
+def _warm_ahead(
+    panel: pl.DataFrame, origin: date, horizon: int, information: Information = "realized"
+) -> pl.DataFrame:
+    """Return the inputs of the forecast days of the warm series."""
+    warm = panel.filter(pl.col("split") == "warm")
+    context = context_window(warm, origin, PLAN_WINDOW)
+    return inputs_ahead(context, forecast_window(warm, origin, horizon), information, 1.0)
+
+
+class StubForecaster:
+    """Stands in for a fitted ``MLForecast``: predicts the rows it was built with."""
+
+    def __init__(self, rows: pl.DataFrame, horizon: int):
+        self.rows = rows
+        self.ts = SimpleNamespace(max_horizon=horizon)
+
+    def predict(self, **_: Any) -> pl.DataFrame:
+        return self.rows
 
 
 class StubPipeline:
@@ -160,22 +186,38 @@ def test_statsforecast_constant_series_has_a_constant_median(
     assert medians.to_list() == pytest.approx([5.0] * 25)
 
 
-def test_statsforecast_drops_a_model_whose_interval_has_no_width(
+def test_statsforecast_refuses_a_model_whose_interval_has_no_width_on_any_row(
     panel: pl.DataFrame, origin: date
 ) -> None:
     context = context_window(panel.with_columns(pl.lit(5.0).alias("y")), origin, 3)
-    assert statsforecast_quantiles(context, 5, n_jobs=1).height == 0
+    with pytest.raises(ValueError, match="Naive returned no interval with a width from 3 context"):
+        statsforecast_quantiles(context, 5, n_jobs=1)
 
 
-def _fit(train: pl.DataFrame, k: int, information: Information = "realized") -> LightGBMFit | None:
-    return fit_lightgbm(train, k=k, horizon=10, information=information, n_estimators=30, n_jobs=1)
+def test_statsforecast_refuses_a_model_with_a_missing_value_and_names_the_series(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    last_day = (pl.col("unique_id") == "103::8") & (pl.col("ds") == origin - timedelta(days=1))
+    unknown = pl.when(last_day).then(float("nan")).otherwise(pl.col("y"))
+    context = context_window(panel.with_columns(unknown.alias("y")), origin, 3)
+    with pytest.raises(ValueError, match=r"Naive returned 5 forecast rows .* \['103::8'\]"):
+        statsforecast_quantiles(context, 5, n_jobs=1)
+
+
+def _fit(
+    panel: pl.DataFrame, k: int, information: Information = "realized", horizon: int = 10
+) -> LightGBMFit | None:
+    """Fit on the warm series of a panel whose origin is `LATE_ORIGIN`."""
+    train = panel.filter(pl.col("split") == "warm", pl.col("ds") < LATE_ORIGIN)
+    ahead = _warm_ahead(panel, LATE_ORIGIN, horizon, information)
+    return fit_lightgbm(train, ahead, k=k, information=information, n_estimators=30, n_jobs=1)
 
 
 def test_lightgbm_returns_one_valid_row_per_cold_series_and_forecast_day(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
-    forecast = lightgbm_quantiles(_fit(train, 7), context, ahead)
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    forecast = lightgbm_quantiles(_fit(stockout_panel, 7), context, ahead)
     assert set(forecast["method"]) == {"LightGBM"}
     assert forecast.select("unique_id", "ds").equals(ahead.select("unique_id", "ds"))
 
@@ -183,9 +225,9 @@ def test_lightgbm_returns_one_valid_row_per_cold_series_and_forecast_day(
 def test_lightgbm_forecast_of_day_10_reads_the_input_of_day_10(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
     day_10 = pl.col("ds") == LATE_ORIGIN + timedelta(days=9)
-    model = _fit(train, 7)
+    model = _fit(stockout_panel, 7)
     medians = {}
     for availability in (0.2, 1.0):
         changed = ahead.with_columns(
@@ -212,14 +254,84 @@ def test_planned_training_rows_read_the_mean_availability_of_the_days_before() -
     assert planned.select(other).equals(recorded.select(other))
 
 
+def test_planned_training_rows_of_a_long_context_read_the_plan_of_the_last_week() -> None:
+    """One warm series whose availability is 0.2 for 21 days and 1.0 afterwards."""
+    availability = np.concatenate([np.full(21, 0.2), np.ones(19)])[None, :]
+    panel = _make_panel(np.ones((1, 40)), availability, n_cold=0)
+    origin = FIRST_DAY + timedelta(days=30)
+    ahead = _warm_ahead(panel, origin, 5, "planned")
+    rows = lightgbm_rows(
+        panel.filter(pl.col("ds") < origin), ahead, k=28, information="planned"
+    ).sort("ds")
+
+    assert rows.height == 30
+    for column in ("availability_lead0", "availability_lead4"):
+        plan = rows[column].to_list()
+        assert plan[21] == pytest.approx(0.2)
+        assert plan[25] == pytest.approx((3 * 0.2 + 4 * 1.0) / 7)
+        assert plan[29] == pytest.approx(1.0)
+
+
+def test_the_last_training_rows_read_the_inputs_of_the_forecast_days(
+    stockout_panel: pl.DataFrame,
+) -> None:
+    train = stockout_panel.filter(pl.col("split") == "warm", pl.col("ds") < LATE_ORIGIN)
+    ahead = _warm_ahead(stockout_panel, LATE_ORIGIN, 10)
+    rows = lightgbm_rows(train, ahead, k=7, information="realized")
+    last_row = rows.filter(pl.col("ds") == LATE_ORIGIN - timedelta(days=1)).sort("unique_id")
+    day_9 = ahead.filter(pl.col("ds") == LATE_ORIGIN + timedelta(days=8)).sort("unique_id")
+
+    assert last_row["availability_lead9"].to_list() == day_9["availability"].to_list()
+    assert rows.null_count().sum_horizontal().item() == 0
+    assert rows.select("unique_id", "ds", "y").equals(
+        train.sort("unique_id", "ds").select("unique_id", "ds", "y")
+    )
+
+
+def test_the_training_rows_need_the_inputs_ahead_of_the_series_they_train_on(
+    stockout_panel: pl.DataFrame,
+) -> None:
+    train, _, cold_ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    with pytest.raises(ValueError, match="must cover the series of train"):
+        lightgbm_rows(train, cold_ahead, k=7, information="realized")
+
+    warm = stockout_panel.filter(pl.col("split") == "warm")
+    with pytest.raises(ValueError, match="train must end before the first day of ahead"):
+        lightgbm_rows(
+            warm.filter(pl.col("ds") <= LATE_ORIGIN),
+            _warm_ahead(stockout_panel, LATE_ORIGIN, 10),
+            k=7,
+            information="realized",
+        )
+
+
+def test_the_crossed_share_counts_the_rows_that_sorting_changes(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    """Four forecast rows: in the second the 20% and 25% quantiles are swapped, in the third equal."""
+    _, context, ahead = _windows(panel, origin, 3, 2)
+    predicted = np.tile(10.0 * np.asarray(QUANTILES), (4, 1))
+    predicted[1, [3, 4]] = predicted[1, [4, 3]]
+    predicted[2, 4] = predicted[2, 3]
+    in_order = np.sort(predicted, axis=1)
+    rows = ahead.select("unique_id", "ds").with_columns(
+        [pl.Series(name, predicted[:, i]) for i, name in enumerate(QUANTILE_COLUMNS)]
+    )
+    model = LightGBMFit(forecaster=StubForecaster(rows, horizon=2), context_days=3)
+
+    assert lightgbm_crossed_share(model, context, ahead) == 0.25
+    sorted_rows = lightgbm_quantiles(model, context, ahead).select(QUANTILE_COLUMNS).to_numpy()
+    np.testing.assert_allclose(sorted_rows, in_order)
+
+
 def test_lightgbm_trained_on_the_plan_differs_from_the_one_trained_on_the_record(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    train, context, _ = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    _, context, _ = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
     future = forecast_window(stockout_panel.filter(pl.col("split") == "cold"), LATE_ORIGIN, 10)
     ahead = inputs_ahead(context, future, "planned", 1.0)
     forecasts = [
-        lightgbm_quantiles(_fit(train, 7, information), context, ahead)
+        lightgbm_quantiles(_fit(stockout_panel, 7, information), context, ahead)
         for information in ("planned", "realized")
     ]
     difference = (forecasts[0]["q50"] - forecasts[1]["q50"]).abs().to_numpy()
@@ -231,8 +343,8 @@ def test_lightgbm_forecasts_differ_between_a_short_and_a_long_context(
 ) -> None:
     forecasts = {}
     for k in (7, 28):
-        train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, k, 10)
-        forecasts[k] = lightgbm_quantiles(_fit(train, k), context, ahead)
+        _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, k, 10)
+        forecasts[k] = lightgbm_quantiles(_fit(stockout_panel, k), context, ahead)
     difference = (forecasts[7]["q50"] - forecasts[28]["q50"]).abs().to_numpy()
     assert np.mean(difference > 1e-6) > 0.5
 
@@ -240,9 +352,9 @@ def test_lightgbm_forecasts_differ_between_a_short_and_a_long_context(
 def test_lightgbm_forecast_follows_the_level_of_the_context(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
     boosted = pl.when(pl.col("unique_id") == "s00").then(10 * pl.col("y")).otherwise(pl.col("y"))
-    model = _fit(train, 7)
+    model = _fit(stockout_panel, 7)
     reference = lightgbm_quantiles(model, context, ahead)
     changed = lightgbm_quantiles(model, context.with_columns(boosted.alias("y")), ahead)
     boosted_series = pl.col("unique_id") == "s00"
@@ -262,8 +374,8 @@ def test_lightgbm_fitted_for_a_context_shorter_than_a_week_forecasts_from_it(k: 
     level = np.array([40.0, 30.0] + [10.0, 20.0, 30.0, 40.0] * 3)
     sales = level[:, None] * pattern[np.arange(60) % 7]
     panel = _make_panel(sales, np.ones_like(sales), n_cold=2)
-    train, context, ahead = _windows(panel, LATE_ORIGIN, k, 7)
-    model = fit_lightgbm(train, k=k, horizon=7, information="realized", n_estimators=30, n_jobs=1)
+    _, context, ahead = _windows(panel, LATE_ORIGIN, k, 7)
+    model = _fit(panel, k, horizon=7)
     forecast = lightgbm_quantiles(model, context, ahead)
     observed = forecast_window(panel.filter(pl.col("split") == "cold"), LATE_ORIGIN, 7)
 
@@ -272,16 +384,15 @@ def test_lightgbm_fitted_for_a_context_shorter_than_a_week_forecasts_from_it(k: 
 
 
 def test_fit_lightgbm_without_context_returns_no_model(stockout_panel: pl.DataFrame) -> None:
-    train, _, _ = _windows(stockout_panel, LATE_ORIGIN, 0, 10)
-    assert _fit(train, 0) is None
+    assert _fit(stockout_panel, 0) is None
 
 
 @pytest.mark.parametrize("fitted_for", [0, 7])
 def test_lightgbm_without_context_returns_no_forecast(
     stockout_panel: pl.DataFrame, fitted_for: int
 ) -> None:
-    train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 0, 10)
-    forecast = lightgbm_quantiles(_fit(train, fitted_for), context, ahead)
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 0, 10)
+    forecast = lightgbm_quantiles(_fit(stockout_panel, fitted_for), context, ahead)
     assert forecast.height == 0
     assert forecast.columns == ["unique_id", "ds", "method", *QUANTILE_COLUMNS]
 
@@ -290,9 +401,9 @@ def test_lightgbm_without_context_returns_no_forecast(
 def test_lightgbm_rejects_a_context_length_the_model_was_not_fitted_for(
     stockout_panel: pl.DataFrame, fitted_for: int, k: int
 ) -> None:
-    train, context, ahead = _windows(stockout_panel, LATE_ORIGIN, k, 10)
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, k, 10)
     with pytest.raises(ValueError, match=f"fitted for {fitted_for} context days"):
-        lightgbm_quantiles(_fit(train, fitted_for), context, ahead)
+        lightgbm_quantiles(_fit(stockout_panel, fitted_for), context, ahead)
 
 
 def test_methods_reject_the_sales_of_the_forecast_days(panel: pl.DataFrame, origin: date) -> None:
@@ -300,6 +411,18 @@ def test_methods_reject_the_sales_of_the_forecast_days(panel: pl.DataFrame, orig
     scored = forecast_window(panel.filter(pl.col("split") == "cold"), origin, 5)
     with pytest.raises(ValueError, match="must not hold sales"):
         lightgbm_quantiles(None, context, scored)
+    warm_scored = forecast_window(panel.filter(pl.col("split") == "warm"), origin, 5)
+    with pytest.raises(ValueError, match="must not hold sales"):
+        fit_lightgbm(train, warm_scored, k=7, information="realized")
+    with pytest.raises(ValueError, match="must not hold sales"):
+        chronos_quantiles(
+            context,
+            _windows(panel, origin, 7, 5)[2],
+            covariates=True,
+            train=train,
+            train_ahead=warm_scored,
+            pipeline=StubPipeline(),
+        )
     with pytest.raises(ValueError, match="must not hold sales"):
         chronos_quantiles(context, scored, covariates=True, pipeline=StubPipeline())
     with pytest.raises(ValueError, match="must not hold sales"):
@@ -368,7 +491,7 @@ def test_chronos_cross_learning_adds_the_warm_series_and_returns_the_cold_ones(
     assert past.filter(pl.col("unique_id").is_in(cold)).height == context.height
     assert sorted(future["unique_id"].unique()) == sorted(cold + warm)
     assert sorted(forecast["unique_id"].unique()) == cold
-    assert set(forecast["method"]) == {"Chronos-2 + covariates + cross-learning"}
+    assert set(forecast["method"]) == {CHRONOS_REPEATED}
 
 
 def test_chronos_cross_learning_repeats_the_last_inputs_of_the_warm_series(
@@ -384,6 +507,41 @@ def test_chronos_cross_learning_repeats_the_last_inputs_of_the_warm_series(
         assert repeated.height == 5
         for name in COVARIATES:
             assert set(repeated[name]) == {row[name]}
+
+
+def test_chronos_cross_learning_hands_over_the_inputs_ahead_of_the_warm_series(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    train, context, ahead = _windows(panel, origin, 3, 5)
+    warm_ahead = _warm_ahead(panel, origin, 5)
+    stub = StubPipeline()
+    forecast = chronos_quantiles(
+        context, ahead, covariates=True, train=train, train_ahead=warm_ahead, pipeline=stub
+    )
+    future = pl.from_pandas(stub.calls[0]["future_df"]).with_columns(pl.col("ds").cast(pl.Date))
+    handed = future.filter(pl.col("unique_id").is_in(train["unique_id"])).sort("unique_id", "ds")
+
+    assert handed.equals(warm_ahead.select(handed.columns).sort("unique_id", "ds"))
+    assert handed.height == train["unique_id"].n_unique() * 5
+    assert set(forecast["method"]) == {CHRONOS_AHEAD}
+    assert sorted(forecast["unique_id"].unique()) == sorted(context["unique_id"].unique())
+
+
+def test_chronos_rejects_inputs_ahead_that_do_not_match_the_warm_series(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    train, context, ahead = _windows(panel, origin, 3, 5)
+    warm_ahead = _warm_ahead(panel, origin, 5)
+    one_series_less = warm_ahead.filter(pl.col("unique_id") != warm_ahead["unique_id"][0])
+    one_day_less = warm_ahead.filter(pl.col("ds") > origin)
+    predict = partial(chronos_quantiles, context, ahead, covariates=True, pipeline=StubPipeline())
+
+    with pytest.raises(ValueError, match="must cover the series of train"):
+        predict(train=train, train_ahead=one_series_less)
+    with pytest.raises(ValueError, match="must hold the dates of ahead"):
+        predict(train=train, train_ahead=one_day_less)
+    with pytest.raises(ValueError, match="train_ahead requires train"):
+        predict(train_ahead=warm_ahead)
 
 
 def test_chronos_cross_learning_puts_warm_series_between_the_cold_ones(
@@ -411,20 +569,6 @@ def test_chronos_rejects_warm_series_without_covariates(panel: pl.DataFrame, ori
     train, context, ahead = _windows(panel, origin, 3, 5)
     with pytest.raises(ValueError, match="covariates=True"):
         chronos_quantiles(context, ahead, covariates=False, train=train, pipeline=StubPipeline())
-
-
-@pytest.mark.network
-def test_chronos_real_model_forecasts_from_two_days_of_context(
-    panel: pl.DataFrame, origin: date
-) -> None:
-    recast = pl.when(pl.col("unique_id").is_in(["100::7", "100::8"])).then(pl.lit("warm"))
-    four_cold = panel.with_columns(recast.otherwise(pl.lit("cold")).alias("split"))
-    train, context, ahead = _windows(four_cold, origin, 2, 5)
-    forecast = chronos_quantiles(
-        context, ahead, covariates=True, train=train, pipeline=load_chronos()
-    )
-    assert forecast.select("unique_id", "ds").equals(ahead.select("unique_id", "ds"))
-    assert (forecast["q95"] > forecast["q05"]).all()
 
 
 def test_population_forecast_is_the_quantile_of_the_same_weekday() -> None:

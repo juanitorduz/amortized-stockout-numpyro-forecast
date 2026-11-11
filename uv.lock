@@ -147,7 +147,7 @@ requires-dist = [
     { name = "mlforecast", marker = "extra == 'benchmarks'", specifier = ">=1.0" },
     { name = "nbconvert", marker = "extra == 'dev'", specifier = ">=7.16" },
     { name = "numpyro", specifier = ">=0.22.0" },
-    { name = "numpyro-forecast", extras = ["optax"], git = "https://github.com/juanitorduz/numpyro_forecast?rev=main" },
+    { name = "numpyro-forecast", extras = ["optax"], git = "https://github.com/juanitorduz/numpyro_forecast?rev=eba8bcc0a993210c3fe6e2fef8b29aa95be3062a" },
     { name = "pandas", marker = "extra == 'benchmarks'", specifier = ">=2.2" },
     { name = "pandera", extras = ["polars"], specifier = ">=0.26" },
     { name = "polars", specifier = ">=1.0" },
@@ -157,7 +157,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.3" },
-    { name = "scipy", specifier = ">=1.14" },
+    { name = "scipy", specifier = ">=1.15" },
     { name = "statsforecast", marker = "extra == 'benchmarks'", specifier = ">=2.0" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'benchmarks'", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'benchmarks'", specifier = ">=2.9" },
@@ -1545,7 +1545,7 @@ wheels = [
 [[package]]
 name = "numpyro-forecast"
 version = "0.4.0"
-source = { git = "https://github.com/juanitorduz/numpyro_forecast?rev=main#eba8bcc0a993210c3fe6e2fef8b29aa95be3062a" }
+source = { git = "https://github.com/juanitorduz/numpyro_forecast?rev=eba8bcc0a993210c3fe6e2fef8b29aa95be3062a#eba8bcc0a993210c3fe6e2fef8b29aa95be3062a" }
 dependencies = [
     { name = "arviz" },
     { name = "beartype" },

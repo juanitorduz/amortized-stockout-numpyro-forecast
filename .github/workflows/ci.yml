@@ -19,7 +19,7 @@ jobs:
           SKIP: no-commit-to-branch
 
   # The tests need neither the FreshRetailNet-50K download nor the Chronos-2 weights:
-  # they run on small generated panels, and the tests marked `network` are deselected.
+  # they run on small generated panels, and the tests marked `network` run only with `--network`.
   test:
     runs-on: ubuntu-latest
     needs: prek
