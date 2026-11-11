@@ -5,9 +5,12 @@
   "stores": 526,
   "products": 29,
   "share_of_series_in_top_five_products": 0.813,
+  "cold_products": 19,
+  "share_of_cold_series_in_top_five_products": 0.785,
   "first_day": "2024-03-28",
   "origin": "2024-05-29",
   "last_day": "2024-06-25",
+  "post_launch_days_before_origin": 32,
   "share_zero_sales_days": 0.012370967741935484,
   "share_days_availability_below_half": 0.1436451612903226,
   "scale_quantiles": {

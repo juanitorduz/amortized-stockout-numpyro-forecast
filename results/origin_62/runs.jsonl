@@ -10,3 +10,15 @@
 {"stage": "lightgbm", "utc": "2026-11-10T22:38:08+00:00", "commit": "4278188ed55c02a7310465586058a43e25d101de", "seconds": 722.3, "forced": false, "backfilled": true}
 {"stage": "chronos", "utc": "2026-11-10T22:38:48+00:00", "commit": "4278188ed55c02a7310465586058a43e25d101de", "seconds": 37.3, "forced": false, "backfilled": true}
 {"stage": "score", "utc": "2026-11-10T22:38:55+00:00", "commit": "4278188ed55c02a7310465586058a43e25d101de", "seconds": 4.1, "forced": false, "backfilled": true}
+{"stage": "panel", "utc": "2026-11-11T08:10:55+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 0.4, "forced": false}
+{"stage": "warm", "utc": "2026-11-11T08:14:03+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 186.4, "forced": false}
+{"stage": "recovery", "utc": "2026-11-11T08:17:11+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 185.3, "forced": false}
+{"stage": "train", "utc": "2026-11-11T09:12:55+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 3341.0, "forced": false}
+{"stage": "checks", "utc": "2026-11-11T09:22:26+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 563.8, "forced": false}
+{"stage": "amortized", "utc": "2026-11-11T09:23:15+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 44.5, "forced": false}
+{"stage": "refit", "utc": "2026-11-11T09:34:41+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 683.4, "forced": false}
+{"stage": "timing", "utc": "2026-11-11T09:36:18+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 93.2, "forced": false}
+{"stage": "nixtla", "utc": "2026-11-11T09:36:33+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 11.6, "forced": false}
+{"stage": "lightgbm", "utc": "2026-11-11T09:47:56+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 680.1, "forced": false}
+{"stage": "chronos", "utc": "2026-11-11T09:49:03+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 63.7, "forced": false}
+{"stage": "score", "utc": "2026-11-11T09:49:13+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 7.1, "forced": false}
