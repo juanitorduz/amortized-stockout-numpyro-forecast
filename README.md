@@ -13,47 +13,61 @@ The methodology and all results are in one notebook: [`notebooks/amortized_cold_
 3. **Amortized posterior.** A BayesFlow network is trained on simulations of the same model under that prior. For a series with `k` days of sales it returns draws of the scale, the current level and slope and the static parameters.
 4. **Forecast.** The model is run over the forecast days from each draw. Nothing is refitted.
 
-The 200 cold series play the new listings. A method sees the last `k` days of a cold series, `k` in {0, 3, 7, 14, 28}, and forecasts the next 14 days. Every forecast is reduced to the same 19 quantile levels and scored with the CRPS approximated on those levels.
+The 200 cold series play the new listings. A method sees the last `k` days of a cold series, `k` in {0, 3, 7, 14, 28}, and forecasts the next 14 days. Every forecast is reduced to the same 19 quantile levels and scored with the CRPS approximated on those levels. The four steps are repeated at each forecast origin: a network belongs to one origin.
 
 ## Results
 
-Final forecast origin (day 76, run once), 200 cold series, 14 forecast days. The score is the CRPS approximated on 19 quantile levels, in sale units; lower is better. The table is for planned availability, where a method knows the promotions and the calendar of the forecast days and receives the mean availability of the last week in place of the recorded one.
+Four forecast origins (days 34, 48, 62 and 76 of the 90 days of data), 200 cold series and 14 forecast days each. The score is the CRPS approximated on 19 quantile levels, in sale units; lower is better. The table is for planned availability, where a method knows the promotions and the calendar of the forecast days and receives the mean availability of the last week in place of the recorded one. Each number is the mean over the four context lengths (3, 7, 14 and 28 days).
 
-| Method | k = 3 | k = 7 | k = 14 | k = 28 | mean |
-|---|---|---|---|---|---|
-| amortized (BayesFlow network) | 1.491 | 1.383 | 1.372 | 1.386 | 1.408 |
-| svi (refit, same prior) | 1.491 | 1.380 | 1.380 | 1.404 | 1.414 |
-| Chronos-2 + covariates + cross-learning | 1.630 | 1.461 | 1.443 | 1.482 | 1.504 |
-| svi (refit, priors of the example) | 1.831 | 1.471 | 1.405 | 1.407 | 1.529 |
-| LightGBM | 1.727 | 1.540 | 1.527 | 1.547 | 1.585 |
-| HistoricAverage (the local model with the lowest mean) | 1.608 | 1.523 | 1.577 | 1.718 | 1.606 |
+| Method | origin 34 | origin 48 | origin 62 | origin 76 |
+|---|---|---|---|---|
+| amortized (BayesFlow network) | 1.520 | 1.395 | 1.354 | 1.408 |
+| svi (refit, same prior) | 1.534 | 1.419 | 1.367 | 1.415 |
+| svi (refit, priors of the example) | 1.590 | 1.579 | 1.498 | 1.527 |
+| LightGBM | 1.843 | 1.402 | 1.325 | 1.564 |
+| Chronos-2 + covariates + cross-learning, last inputs repeated | 1.484 | 1.631 | 1.439 | 1.504 |
+| Chronos-2 + covariates + cross-learning, inputs ahead | 1.467 | 1.548 | 1.489 | 1.505 |
+| HistoricAverage (a local model) | 1.926 | 1.765 | 1.559 | 1.606 |
 
-- **The network can stand in for the refit.** Its score is 0.4% below that of the SVI refit under the same prior, with the 95% interval [-0.9, 0.2]: "not worse" by the rule fixed before the run. For 200 series it needs 0.55 s where the refit needs 35 s.
-- **Most of the gain comes from the prior, not from the network.** The refit with the population prior is 18.6% better than the refit with the priors of the example at 3 days of context, and 6.2% better at 7 days. A refit gets that gain too.
-- **Against LightGBM the evidence is mixed.** At the final origin the network is 11.2% better. At the development origin (day 62) LightGBM was 1.6% ahead and the verdict was undecided, and the final verdict does not survive when products are resampled instead of series.
-- **Against Chronos-2 the network is better on the mean at both origins.** With covariates, cross-learning and 28 days of context Chronos-2 was ahead at the development origin.
-- **The intervals are too wide when the context is short.** With 3 and 7 days the 90% intervals cover 94% to 96% of the sales; with 14 and 28 days, 85% to 92%.
-- **The cost of training is paid back at volume.** Simulation and training take about 9 minutes on a laptop, which the network repays after about 3,200 series forecast in batches of 200.
+What the origins are. Day 62 is the development origin, where the design was chosen. Day 76 was the final origin of a first run and was run a second time after a review that had seen its results. Days 34 and 48 were added after that review and run once; they are backtests on days that the later origins train on. At origin 34 the training window holds 4 days after a launch date on which the sales of the panel step up, and every context of 7 days or more contains that step. Each origin has its own 200 cold series.
+
+The verdicts compare amortized with another method on the same cold series, with a 95% bootstrap interval of the difference and a 2% margin: better, not worse, worse or undecided.
+
+| amortized against | origin 34 | origin 48 | origin 62 | origin 76 |
+|---|---|---|---|---|
+| svi (refit, same prior) | -0.9%, better | -1.7%, better | -0.9%, better | -0.4%, not worse |
+| LightGBM | -17.5%, better | -0.5%, undecided | +2.3%, undecided | -9.9%, better |
+| Chronos-2 + covariates + cross-learning, last inputs repeated | +2.4%, undecided | -14.5%, better | -5.9%, better | -6.4%, better |
+| Chronos-2 + covariates + cross-learning, inputs ahead | +3.6%, worse | -9.9%, better | -9.0%, better | -6.4%, better |
+
+- **The network can stand in for the refit.** At every origin its score is below that of the SVI refit under the same prior, by 0.4% to 1.7%, and the verdict is "better" or "not worse". For 200 series it needs about half a second where the refit needs 35 s.
+- **Most of the gain comes from the prior, not from the network.** At 3 days of context the refit with the population prior is 17% to 20% better than the refit with the priors of the example. A refit gets that gain too. At origin 34, with contexts that contain the launch step, the population prior is worse than the priors of the example at 14 and 28 days.
+- **Against LightGBM the evidence is mixed.** The difference moves by 20 points between the origins. At origin 62 LightGBM has the lowest score of all methods, under planned and under realized availability. When products are resampled instead of series, no origin gives "better". LightGBM runs on the defaults of the library.
+- **Against Chronos-2 with covariates the result depends on the window.** The network is better at the three later origins and not at origin 34.
+- **The predictive intervals are not calibrated.** With 3 days of context the 90% intervals cover 96% to 99% of the sales at the origins 48 and 62. On the days with availability below one half they cover 25% to 57% with 28 days of context. The coverage claim that was stated before the first run holds in 5 of 16 combinations of origin and context length.
+- **The cost of training is paid at every origin.** Simulation and training take about 9 minutes per origin on a laptop, which the network repays after 190 to 272 series forecast one at a time, or about 3,100 to 3,400 in batches of 200, at that origin.
 - **Without any sales of a series the approach has nothing to offer.**
 
-This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the network is trained for one forecast origin; the availability plan is a naive one. The notebook lists these limitations and reports every method, both information sets and both origins.
+This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The results were produced by `make study` at commit `4278188`. The commits after it change tests, docstrings, the notebook and the documentation.
+The tables were produced by `make study` at commit `35946d7`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the plan of the response to its review are in `docs/`.
 
 ## Reproduce
 
 Requires Python 3.14 and [uv](https://docs.astral.sh/uv/). On macOS, LightGBM also needs `brew install libomp`.
 
 ```bash
-make setup              # uv sync --extra all
-make study ORIGIN=62    # the development origin: every design choice was made here
-make study ORIGIN=76    # the final origin: run once, with the frozen configuration
-make notebook           # execute the notebook from results/
+make setup                      # uv sync --extra all
+make study ORIGIN=62            # the development origin: about 100 minutes on an Apple M4 Pro
+make study ORIGIN=34            # about 65 minutes each
+make study ORIGIN=48
+make study ORIGIN=76
+make notebook                   # execute the notebook from results/
 ```
 
 `make study` runs the stages of `scripts/run.py` one after the other, each in its own process: `panel`, `warm`, `recovery`, `train`, `checks`, `amortized`, `refit`, `timing`, `nixtla`, `lightgbm`, `chronos`, `score`. The first run downloads the data (106 MB) and the Chronos-2 weights from Hugging Face, both at a pinned revision. Large artifacts go to `outputs/` (not committed); the tables the notebook loads go to `results/`.
 
-Every stage records the last commit that changed the code and its configuration. `score` refuses to write the tables when the stages disagree, so commit before you run a study whose results you keep.
+Every stage records the last commit that changed the code and its configuration. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a study whose results you keep. Every stage run adds a line to `results/origin_<n>/runs.jsonl`. In this repository the four logs are filled, so `scripts/run.py` refuses to run a stage of origin 34, 48 or 76 again: add `FORCE=1`, and the log records the forced run. The development origin needs no force.
 
 LightGBM and torch must not be loaded in one process on macOS: they ship two OpenMP runtimes and crash each other. This is why `lightgbm` and `chronos` are separate stages.
 
@@ -67,9 +81,10 @@ LightGBM and torch must not be loaded in one process on macOS: they ship two Ope
 | `src/amortizer.py` | simulation, network inputs, the BayesFlow workflow, forecasts from posterior draws |
 | `src/benchmarks.py` | statsforecast, mlforecast with LightGBM, Chronos-2 and the no-history reference, as quantile forecasts |
 | `src/evaluation.py` | quantiles from draws, the score, coverage, PIT and the paired bootstrap |
-| `scripts/run.py` | the stages of the study and their configuration |
-| `tests/` | one test file per module |
-| `results/` | the tables of both origins |
+| `scripts/run.py` | the stages of the study, their configuration and the run log |
+| `tests/` | one test file per module, and the pipeline tests |
+| `results/` | the tables of the four origins, and of the first run under `first_run/` |
+| `docs/` | the plan of the study and the plan of the response to its review |
 
 The package composes libraries and adds little of its own: `numpyro_forecast` and NumPyro for the model, the fit, the simulation and the forecasts, BayesFlow for the network, the Nixtla libraries and Chronos-2 for the benchmarks, `utilsforecast` for the pinball loss, SciPy for the bootstrap. `AGENTS.md` holds the conventions.
 
