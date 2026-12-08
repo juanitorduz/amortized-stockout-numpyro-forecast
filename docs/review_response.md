@@ -212,6 +212,6 @@ The plan was executed in the order of D7. The commits: plans and first-run table
 - The code did not change after `35946d7`. No stage failed, and no origin was run more often than planned: 62 and 76 a second time, 34 and 48 once. `results/origin_<n>/runs.jsonl` has every stage run.
 - During the `train` stage of origin 48 the laptop slept for 189 seconds on a low battery. The stage went on afterwards. Its timer does not count the sleep, and the network that is timed alone had finished before.
 - One departure from D5: the README does not pick one cross-learning version of Chronos-2. It shows both, because neither is ahead at all four origins. The figures of the detail origin show the one with the lower primary endpoint at the development origin.
-- The test job in CI takes 17 minutes where it took 6. The larger pipeline fixture and the three leak runs cost that.
+- The test job in CI takes 11 to 17 minutes where it took 6 to 9. The larger pipeline fixture and the three leak runs cost that.
 
 What the four origins show is in the notebook. In one paragraph: the claim about the refit (C1) holds at every origin; against LightGBM and against Chronos-2 with covariates the verdict changes between origins; origin 34, the window after the launch step, is where the method does worst; and the coverage claim (C5) holds in 5 of 16 combinations of origin and context length, one fewer than the first run suggested, because the cell that was inside the band by 0.1 points at origin 76 fell below it with new random numbers.
