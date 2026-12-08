@@ -223,3 +223,6 @@ __marimo__/
 
 # Pipeline artifacts (fits, networks, full forecasts); results/ holds the small tables.
 outputs/
+
+# Job state of the software factory, local to the machine.
+/factory/jobs/
