@@ -1,6 +1,9 @@
 ci:
   autofix_prs: false
 
+# The software factory's files are copied from its template and keep its style.
+exclude: ^(factory/|\.claude/|\.omp/)
+
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.3

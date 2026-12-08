@@ -63,6 +63,10 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
+# The software factory's files are GPLv3 and stay out of the package.
+[tool.hatch.build.targets.sdist]
+exclude = ["factory", ".claude", ".omp"]
+
 # Chronos-2 runs on CPU in CI: the default Linux wheels of torch pull in the CUDA packages.
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
