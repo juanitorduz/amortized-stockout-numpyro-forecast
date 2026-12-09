@@ -1,7 +1,10 @@
 """The helpers of the pipeline script and one run of every stage on a small generated panel."""
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,7 +14,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
-from conftest import FIRST_DAY, make_raw, run_small_study, small_config
+from conftest import FIRST_DAY, SCRIPT, make_raw, run_small_study, small_config
 
 from src.benchmarks import CHRONOS_AHEAD, CHRONOS_REPEATED, COVARIATES
 from src.data import PLAN_WINDOW
@@ -57,6 +60,12 @@ def _write_records(run: ModuleType, cfg: Any) -> None:
         path = cfg.outputs / "forecasts" / f"{name}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         pl.DataFrame({"method": [name]}).write_parquet(path)
+
+
+def _refuse_git(*arguments: str, root: Path) -> str:
+    """Stand in for `git` where the commit must not come from a repository."""
+    msg = f"git {' '.join(arguments)} was called in {root}"
+    raise AssertionError(msg)
 
 
 @pytest.fixture(scope="module")
@@ -258,6 +267,31 @@ def test_the_commit_is_marked_when_the_code_differs_from_it(
     assert run.current_commit(tmp_path) == commit
     (tmp_path / "src" / "new_module.py").write_text("not tracked\n")
     assert run.current_commit(tmp_path).startswith(f"{commit}-dirty-")
+
+
+def test_the_commit_of_the_launcher_replaces_the_one_of_git(
+    run: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STUDY_COMMIT", "abc")
+    monkeypatch.setattr(run, "git", _refuse_git)
+    assert run.current_commit() == "abc"
+
+
+@pytest.mark.parametrize(("platforms", "workers"), [("cuda,cpu", "1"), (None, "3")])
+def test_one_jax_worker_when_jax_runs_on_cuda(platforms: str | None, workers: str) -> None:
+    environment = os.environ | {"PYTHONPATH": str(SCRIPT.parents[1])}
+    environment.pop("JAX_PLATFORMS", None)
+    if platforms is not None:
+        environment["JAX_PLATFORMS"] = platforms
+    printed = subprocess.run(
+        [sys.executable, "-c", "import run; print(run.JAX_WORKERS)"],
+        cwd=SCRIPT.parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert printed.splitlines()[-1] == workers
 
 
 def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(

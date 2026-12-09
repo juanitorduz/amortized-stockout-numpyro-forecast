@@ -100,8 +100,13 @@ BASE_PRIOR = "base prior"
 ALL_CONTEXTS = "all"
 """Value of the ``k`` column of a comparison pooled over the context lengths."""
 
-JAX_WORKERS = 3
-"""Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
+JAX_WORKERS = 1 if os.environ.get("JAX_PLATFORMS", "").startswith("cuda") else 3
+"""Parallel JAX processes.
+
+On the CPU one JAX program uses about four of the fourteen cores. One GPU holds
+one JAX process. The platform is read from ``JAX_PLATFORMS``, and not from JAX,
+so that importing this module starts no JAX backend.
+"""
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 """Root of the repository, where git is asked for the commit of the code."""
@@ -292,7 +297,10 @@ def current_commit(root: Path = REPOSITORY) -> str:
     The code is the package, the scripts and the locked dependencies. A commit
     that changes only tests, the notebook or the documentation leaves it as is.
     The commit is read from the history, so a shallow clone, whose first commit
-    holds every file, gives another one than a full clone.
+    holds every file, gives another one than a full clone. A Modal container has
+    the code and no repository: there the launcher passes the commit it read on
+    the local machine in ``STUDY_COMMIT``, which is returned as it is when it is
+    set and not empty.
 
     Parameters
     ----------
@@ -306,6 +314,8 @@ def current_commit(root: Path = REPOSITORY) -> str:
         tracked, ``-dirty-`` and a hash of the changes follow, so that two
         states of uncommitted code get two names.
     """
+    if commit := os.environ.get("STUDY_COMMIT"):
+        return commit
     code = ("src", "scripts", "pyproject.toml", "uv.lock")
     commit = git("log", "-1", "--format=%H", "--", *code, root=root)
     changed = git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
