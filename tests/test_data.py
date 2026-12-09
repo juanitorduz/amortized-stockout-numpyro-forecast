@@ -77,6 +77,25 @@ def test_build_panel_keeps_the_top_sellers_of_the_training_days(raw: pl.DataFram
     assert sorted(panel["unique_id"].unique()) == ["102::8", "103::7", "103::8"]
 
 
+def test_build_panel_leaves_out_a_series_without_sales_before_the_origin(
+    raw: pl.DataFrame,
+) -> None:
+    series = (pl.col("store_id") == 100) & (pl.col("product_id") == 7)
+    before_origin = pl.col("dt") < (FIRST_DAY + timedelta(days=20)).isoformat()
+    silent = raw.with_columns(
+        pl.when(series & before_origin)
+        .then(0.0)
+        .otherwise(pl.col("sale_amount"))
+        .alias("sale_amount")
+    )
+    kwargs = {"n_series": 50, "t_train": 20, "n_cold": 2, "seed": 1}
+    panel = build_panel(silent.lazy(), **kwargs)
+    reference = build_panel(raw.filter(~series).lazy(), **kwargs)
+    assert "100::7" not in panel["unique_id"]
+    splits = panel.select("unique_id", "split").unique(maintain_order=True)
+    assert splits.equals(reference.select("unique_id", "split").unique(maintain_order=True))
+
+
 def test_build_panel_availability_ignores_the_hours_of_the_forecast_window(
     raw: pl.DataFrame,
 ) -> None:

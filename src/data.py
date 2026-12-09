@@ -230,11 +230,12 @@ def discount_magnitude() -> pl.Expr:
 def build_panel(
     raw: pl.LazyFrame, *, n_series: int, t_train: int, n_cold: int, seed: int
 ) -> pl.DataFrame:
-    """Build the validated panel of the top series.
+    """Build the validated panel of the top series that sold before the origin.
 
     Only the first ``t_train`` days decide which series enter the panel and how
     the hours of the availability feature are weighted, so the forecast window
-    decides neither. A seeded permutation of the series labels assigns
+    decides neither. A series without sales over those days never enters: its
+    scale would be zero. A seeded permutation of the series labels assigns
     ``n_cold`` of them to the cold set.
 
     Parameters
@@ -242,8 +243,8 @@ def build_panel(
     raw
         The raw frame of `load_raw()`.
     n_series
-        Number of series to keep, ranked by total sales over the first
-        ``t_train`` days.
+        Largest number of series to keep, ranked by total sales over the first
+        ``t_train`` days. Fewer are kept when fewer series sold over those days.
     t_train
         Number of days before the forecast origin, counted from the first date.
     n_cold
@@ -268,6 +269,7 @@ def build_panel(
     top = (
         train.group_by("store_id", "product_id")
         .agg(pl.col("sale_amount").sum().alias("total_sales"))
+        .filter(pl.col("total_sales") > 0)
         .sort("total_sales", "store_id", "product_id", descending=[True, False, False])
         .head(n_series)
         .select("store_id", "product_id")
