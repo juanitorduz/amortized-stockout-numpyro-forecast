@@ -104,14 +104,17 @@ def modal_run() -> ModuleType:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["modal_run"] = module
-    spec.loader.exec_module(module)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(LAUNCHER.parent))
+        spec.loader.exec_module(module)
     return module
 
 
 @pytest.fixture
 def launcher(modal_run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(modal_run, "ROOT", tmp_path / "repository")
-    monkeypatch.setattr(modal_run, "VOLUME_PATH", str(tmp_path / "volume"))
+    container = modal_run.CONTAINER._replace(volume=str(tmp_path / "volume"))
+    monkeypatch.setattr(modal_run, "CONTAINER", container)
     return modal_run
 
 
@@ -166,7 +169,7 @@ def test_every_stage_is_its_own_process_on_the_gpu(launcher: ModuleType) -> None
     _execute(launcher, recorder, volume, stages=["amortized", "refit"], force=True)
 
     preflight, *stages = recorder.calls
-    assert preflight.argv == [sys.executable, "-c", launcher.PREFLIGHT]
+    assert preflight.argv == [sys.executable, "-c", launcher.CONTAINER.preflight]
     for call, stage in zip(stages, ["amortized", "refit"], strict=True):
         assert call.argv == [
             sys.executable,
@@ -178,7 +181,7 @@ def test_every_stage_is_its_own_process_on_the_gpu(launcher: ModuleType) -> None
             "full",
             "--force",
         ]
-        assert call.cwd == launcher.VOLUME_PATH
+        assert call.cwd == launcher.CONTAINER.volume
         assert call.env["JAX_PLATFORMS"] == "cuda,cpu"
         assert call.env["PYTHONPATH"] == "/project"
         assert call.env["STUDY_COMMIT"] == "abc"
@@ -194,7 +197,7 @@ def test_the_run_stops_at_the_first_failing_stage(launcher: ModuleType) -> None:
 
 
 def test_a_container_without_a_gpu_runs_no_stage(launcher: ModuleType) -> None:
-    recorder, volume = Recorder(launcher.PREFLIGHT), FakeVolume()
+    recorder, volume = Recorder(launcher.CONTAINER.preflight), FakeVolume()
     with pytest.raises(subprocess.CalledProcessError):
         _execute(launcher, recorder, volume)
     assert len(recorder.calls) == 1

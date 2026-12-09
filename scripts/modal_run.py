@@ -27,50 +27,23 @@ from pathlib import Path
 
 import modal
 from modal.types import FileEntryType
+from names import CONTAINER, MODAL
+from paths import ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
-"""Root of the repository on the local machine."""
-
-PROJECT = "/project"
-"""Where ``src/`` and ``scripts/`` are in the container."""
-
-VOLUME_PATH = "/study"
-"""Where the Volume is mounted, and the working directory of every stage."""
-
-VOLUME_NAME = "amortized-stockout-study"
-"""Name of the Modal Volume that holds ``outputs/``, ``results/`` and ``launches/``."""
-
-GPU = "B200"
-"""The GPU of the container."""
-
-CPUS = 64.0
-"""The CPU cores of the container, for the stages that run on the CPU."""
-
-MEMORY_MIB = 1_048_576
-"""1 TiB of memory: twice the 512 GiB that was enough for the notebook of the 50K panel."""
-
-TIMEOUT_SECONDS = 86_400
-"""24 hours, the longest run that Modal allows."""
-
-STAGE_ENV = {"JAX_PLATFORMS": "cuda,cpu", "PYTHONPATH": PROJECT}
-"""Added to the environment of every process: JAX on the GPU, and ``src`` on the path."""
-
-PREFLIGHT = (
-    "import jax, torch; "
-    "assert jax.default_backend() != 'cpu', jax.default_backend(); "
-    "assert torch.cuda.is_available()"
-)
-"""A program that fails unless JAX and torch both see the GPU."""
-
-app = modal.App("amortized-stockout")
-volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
+app = modal.App(MODAL.app)
+volume = modal.Volume.from_name(MODAL.volume, create_if_missing=True)
 # The code comes last and is not copied into a layer: a change of the code
-# does not build the dependencies again.
+# does not build the dependencies again. The container works in the project
+# folder, where `paths.ROOT` finds the pyproject.toml. `names` and `paths` go
+# to /root, next to this module.
 image = (
     modal.Image.from_registry("python:3.14-slim")
     .uv_sync(str(ROOT), extras=["benchmarks", "gpu"])
-    .add_local_dir(ROOT / "src", f"{PROJECT}/src")
-    .add_local_dir(ROOT / "scripts", f"{PROJECT}/scripts")
+    .workdir(CONTAINER.project)
+    .add_local_file(ROOT / "pyproject.toml", f"{CONTAINER.project}/pyproject.toml")
+    .add_local_dir(ROOT / "src", f"{CONTAINER.project}/src")
+    .add_local_dir(ROOT / "scripts", f"{CONTAINER.project}/scripts")
+    .add_local_python_source("names", "paths")
 )
 
 
@@ -133,8 +106,8 @@ def execute(
     force
         Pass ``--force`` to every stage.
     volume
-        The Volume mounted at `VOLUME_PATH`. It is committed after each stage,
-        whether the stage passed or failed.
+        The Volume mounted at ``CONTAINER.volume``. It is committed after
+        each stage, whether the stage passed or failed.
 
     Raises
     ------
@@ -142,17 +115,17 @@ def execute(
         If the preflight fails, before any stage runs, or at the first stage
         that fails. No later stage runs.
     """
-    environment = os.environ | STAGE_ENV | {"STUDY_COMMIT": commit}
-    subprocess.run([sys.executable, "-c", PREFLIGHT], env=environment, check=True)  # noqa: S603
+    environment = os.environ | CONTAINER.environment | {"STUDY_COMMIT": commit}
+    subprocess.run([sys.executable, "-c", CONTAINER.preflight], env=environment, check=True)  # noqa: S603
     flags = ["--origin", str(origin), "--panel", panel, *(["--force"] if force else [])]
-    launch_file = Path(VOLUME_PATH) / "launches" / launch_id
+    launch_file = Path(CONTAINER.volume) / "launches" / launch_id
     launch_file.parent.mkdir(parents=True, exist_ok=True)
     passed = launch_file.read_text().split() if launch_file.exists() else []
     for stage in stages:
         if stage in passed:
             continue
-        command = [sys.executable, f"{PROJECT}/scripts/run.py", stage, *flags]
-        process = subprocess.run(command, cwd=VOLUME_PATH, env=environment, check=False)  # noqa: S603
+        command = [sys.executable, f"{CONTAINER.project}/scripts/run.py", stage, *flags]
+        process = subprocess.run(command, cwd=CONTAINER.volume, env=environment, check=False)  # noqa: S603
         if process.returncode == 0:
             with launch_file.open("a") as log:
                 log.write(f"{stage}\n")
@@ -229,11 +202,11 @@ def launch(
 
 @app.function(
     image=image,
-    gpu=GPU,
-    cpu=CPUS,
-    memory=MEMORY_MIB,
-    timeout=TIMEOUT_SECONDS,
-    volumes={VOLUME_PATH: volume},
+    gpu=CONTAINER.gpu,
+    cpu=CONTAINER.cpus,
+    memory=CONTAINER.memory_mib,
+    timeout=CONTAINER.timeout_seconds,
+    volumes={CONTAINER.volume: volume},
 )
 def run_stages(
     origin: int, panel: str, stages: list[str], commit: str, launch_id: str, force: bool

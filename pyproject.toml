@@ -24,6 +24,7 @@ dependencies = [
     "numpyro_forecast[optax]>=0.5.0",
     "pandera[polars]>=0.26",
     "polars>=1.0",
+    "pyprojroot>=0.3",
     "scipy>=1.15",
     "utilsforecast>=0.2.12",
 ]

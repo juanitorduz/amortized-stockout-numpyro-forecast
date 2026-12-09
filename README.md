@@ -105,6 +105,8 @@ make run ORIGIN=62                  # every stage of origin 62 of the full panel
 | `src/evaluation.py` | quantiles from draws, the score, coverage, PIT and the paired bootstrap |
 | `scripts/run.py` | the stages of the study, their configuration and the run log |
 | `scripts/modal_run.py` | the Modal launcher: the stages of one origin on a GPU, the preflight and the download of the tables |
+| `scripts/names.py` | the names and settings of the launcher, as named tuples: the Modal app and Volume, the container |
+| `scripts/paths.py` | the root of the project, found with `pyprojroot` |
 | `tests/` | one test file per module, and the pipeline tests |
 | `results/` | the tables of the four origins, and of the first run under `first_run/` |
 | `docs/` | the plan of the study and the plan of the response to its review |
