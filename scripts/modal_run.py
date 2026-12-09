@@ -38,6 +38,9 @@ volume = modal.Volume.from_name(MODAL.volume, create_if_missing=True)
 # to /root, next to this module.
 image = (
     modal.Image.from_registry("python:3.14-slim")
+    # statsforecast has no Python 3.14 wheel for Linux and compiles its C++;
+    # LightGBM loads the system OpenMP runtime.
+    .apt_install("g++", "libgomp1")
     .uv_sync(str(ROOT), extras=["benchmarks", "gpu"])
     .workdir(CONTAINER.project)
     .add_local_file(ROOT / "pyproject.toml", f"{CONTAINER.project}/pyproject.toml")
