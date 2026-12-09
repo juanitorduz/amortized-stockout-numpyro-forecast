@@ -498,12 +498,18 @@ def load_chronos() -> Any:
     Returns
     -------
     chronos.Chronos2Pipeline
-        The pipeline, on MPS where it is available and on the CPU otherwise.
+        The pipeline, on CUDA where it is available, else on MPS where it is
+        available, else on the CPU.
     """
     import torch
     from chronos import Chronos2Pipeline
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
     return Chronos2Pipeline.from_pretrained(
         CHRONOS_MODEL, revision=CHRONOS_REVISION, device_map=device
     )
