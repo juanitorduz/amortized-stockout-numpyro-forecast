@@ -333,6 +333,70 @@ def test_score_refuses_a_stage_of_another_configuration(
         run.stage_seconds(cfg)
 
 
+def test_the_full_panel_changes_three_sizes_and_the_directories(run: ModuleType) -> None:
+    full, top = run.config_for(62, "full"), run.config_for(62, "top_1k")
+    assert (full.n_series, full.n_cold, full.check_simulations) == (50_000, 10_000, 100_000)
+    assert full.results == Path("results/full/origin_62")
+    assert full.outputs == Path("outputs/full/origin_62")
+    assert top == run.CONFIGS[62]
+    assert (top.results, top.outputs) == (Path("results/origin_62"), Path("outputs/origin_62"))
+    assert (
+        replace(full, panel="top_1k", n_series=1_000, n_cold=200, check_simulations=2_000) == top
+    )
+    assert full.check_simulations // full.n_cold == top.check_simulations // top.n_cold == 10
+
+
+def test_score_refuses_a_stage_of_another_panel(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run, "current_commit", lambda: "first")
+    cfg = run.CONFIGS[62]
+    _write_records(run, cfg)
+    assert {"panel", "n_series", "n_cold", "check_simulations"} <= set(run.provenance(cfg))
+    full = replace(cfg, panel="full")
+    run.write_json(cfg.outputs / "stages" / "warm.json", run.provenance(full) | {"seconds": 1.0})
+    with pytest.raises(RuntimeError, match=r"\['warm'\] ran at another commit or configuration"):
+        run.stage_seconds(cfg)
+
+
+def test_a_capped_panel_has_a_finite_log_scale_for_every_warm_series(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    series = (pl.col("store_id") == 100) & (pl.col("product_id") == 7)
+    before_origin = pl.col("dt") < (FIRST_DAY + timedelta(days=24)).isoformat()
+    raw = make_raw(n_series=12, n_days=36).with_columns(
+        pl.when(series & before_origin)
+        .then(0.0)
+        .otherwise(pl.col("sale_amount"))
+        .alias("sale_amount")
+    )
+    cfg = small_config(run, n_series=50)
+    run_small_study(run, tmp_path, cfg, (), raw)
+    training = (
+        raw.filter(before_origin)
+        .group_by("store_id", "product_id")
+        .agg(
+            pl.col("sale_amount").sum().alias("total"), pl.col("sale_amount").mean().alias("mean")
+        )
+        .select(
+            pl.concat_str(["store_id", "product_id"], separator="::").alias("unique_id"),
+            "total",
+            "mean",
+        )
+    )
+    sold = training.filter(pl.col("total") > 0).height
+
+    monkeypatch.chdir(tmp_path)
+    assert json.loads((cfg.results / "panel.json").read_text())["series"] == sold == 11
+    assert "100::7" not in pl.read_parquet(cfg.outputs / "panel.parquet")["unique_id"]
+    study = run.load_study(cfg)
+    assert np.isfinite(np.log(study.scale)).all()
+    means = dict(training.select("unique_id", "mean").iter_rows())
+    expected = [means[unique_id] for unique_id in study.warm.unique_id]
+    assert study.scale.tolist() == pytest.approx(expected, rel=1e-5)
+
+
 def test_a_stage_that_failed_is_not_logged_and_runs_again_without_force(
     run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
