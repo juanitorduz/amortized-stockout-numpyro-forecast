@@ -165,6 +165,12 @@ exclude_lines = [
 [tool.ty.environment]
 python-version = "3.14"
 
+# `uv workspace metadata`, which the ty hook runs through `uv check`, refuses the conflicting
+# extras `all` and `gpu`, and ty warns. Remove this when uv handles conflicting extras: until
+# then a warning of ty does not fail the hook, and an error still does.
+[tool.ty.terminal]
+error-on-warning = false
+
 # In the notebook, polars scalars (`Series.max()`) have a wide union type and plot styles
 # are passed to matplotlib as `**dict`. The one rule those two trigger is ignored there.
 [[tool.ty.overrides]]
