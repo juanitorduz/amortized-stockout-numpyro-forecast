@@ -118,9 +118,9 @@ Four mechanical rules hold everywhere:
 
 - Reasons, the reading of a figure or a table and the conclusions of the paper are paragraphs. The notebook's *Key Findings* and the findings that close an introduction are lists.
 - Use a list where the items are parallel and the reader looks them up: steps in order (numbered), the parts of a design, the methods, the assumptions, the limitations, the next steps. An item is made of full sentences, and the first one holds the claim with its evidence ("The network can replace the refit: its forecasts are as accurate at the four forecast dates"). When you remove a bold lead, merge what it says into that sentence.
-- Bold only a term that an item defines (`- **Context.** A method sees only the last $k$ days of a cold series.`) or a label that the text refers to (C1 to C5).
-- In the paper and the `README`, put results in a table with the origins as columns, and keep the same methods in every table of scored results. Fix the rows and the rule for bold before you compute the table (the lowest score of a column, a difference that is decided), and decide bold on the unrounded values. The caption says what bold means, what it does not mean and which series and days the rows cover. The notebook shows its tables as polars frames, without bold.
-- Right after every figure and table, a short paragraph opens with the takeaway (a trend, a pattern, a consequence) and gives the number that carries it. The table or the figure reports the values and the prose reads them: a sentence holds at most two results, where a range counts as one and a label (an origin, a context length) does not count. The takeaway is never invented.
+- Bold only a term that an item defines (`- **Context.** A method sees only the last $k$ days of a cold series.`) or a label that the text refers to (C1 to C5). The findings that close the introduction of the paper also bold their key words, where they sit in the sentence and not as a lead.
+- In the paper and the `README`, put results in a table with the origins as columns, and keep the same methods in every table of scored results. A table of the main text holds only the results that the text reads, and the other cuts go to the appendix with one table per cut. Fix the rows and the rule for bold before you compute the table (the lowest score of a column, a difference that is decided), and decide bold on the unrounded values. The caption says what bold means, what it does not mean and which series and days the rows cover. The notebook shows its tables as polars frames, without bold.
+- Right after every figure and table of results in the main text, a short paragraph opens with the takeaway (a trend, a pattern, a consequence) and gives the number that carries it. The table or the figure reports the values and the prose reads them: a sentence holds at most two results, where a range counts as one and a label (an origin, a context length) does not count. The takeaway is never invented.
 
 ### Math
 
@@ -146,7 +146,7 @@ Four mechanical rules hold everywhere:
 - Split a long section into `###` subsections. A section that introduces a concept starts with what it is and why we care, and it may end with a transition when the next step is not obvious.
 - After the problem, the intro gives a numbered outline. Each item is a sentence that names its section in italics, as the six questions of the paper do.
 - Each section holds one idea, in the order a reader needs it. Remove a section, figure or paragraph that adds nothing, including a figure without a takeaway.
-- Keep the compared methods in one order everywhere (lists, tables, legends, colors): the order in which the notebook introduces them.
+- Keep the compared methods in one order everywhere (lists, tables, legends, colors): the order in which the notebook introduces them. The paper has one exception: where it introduces the methods (the steps of the introduction, the list that defines them), it goes from the simplest method to the one that builds on it (the refit before the network).
 - *Key Findings* say what we saw in this study and what follows from it ("the comparison changes with the origin, so we need several origins to compare methods"), and the numbers stay in *Claims*. *Key Findings* and *Model Limitations* are bullet lists, and *Recommendations* and *Next Steps* are numbered lists.
 - Technical cross-checks (the recovery run on a simulated panel) go in `## Appendix`, and the main text points to them.
 
@@ -156,6 +156,9 @@ Four mechanical rules hold everywhere:
 
 - The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v1/check_numbers.py`: it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table.
 - Check every page of the render with `uv run python docs/white_paper/v1/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
+- The paper names a section as "the [*Amortization*](#sec-amortization) section", with a link. A heading that starts with "The" loses its article in the mention ("the *Availability Factor* section").
+- Accuracy is one dimension of the comparison, next to what the parameters of a method tell us and to how it answers a question about an intervention. A verdict is about accuracy alone, so do not write that a method "wins".
+- The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
 
 ## Commands
 
