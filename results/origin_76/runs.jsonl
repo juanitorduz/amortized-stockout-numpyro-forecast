@@ -24,3 +24,4 @@
 {"stage": "score", "utc": "2026-11-11T13:06:55+00:00", "commit": "35946d711d50b5bcc48042d6482235ac343b8ae0", "seconds": 4.7, "forced": true}
 {"stage": "counterfactual", "utc": "2026-12-17T15:57:32+00:00", "commit": "9e1bec19ca4818b02301b13d7394f524733f762e", "seconds": 97.0, "forced": false}
 {"stage": "counterfactual_chronos", "utc": "2026-12-17T15:57:44+00:00", "commit": "9e1bec19ca4818b02301b13d7394f524733f762e", "seconds": 9.5, "forced": false}
+{"stage": "counterfactual", "utc": "2026-12-17T17:43:58+00:00", "commit": "8edf5da0bb0d4e98503c59bf418ce6f7ecdace47", "seconds": 98.6, "forced": true}
