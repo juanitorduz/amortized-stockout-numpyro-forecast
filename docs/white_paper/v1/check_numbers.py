@@ -608,7 +608,7 @@ check(
 check("networks per score", {config[o]["network_seeds"] for o in ORIGINS}, {5})
 
 
-# Review response: the offset of the intervals, the stockout days and the counterfactuals
+# The offset of the intervals, the stockout days and the counterfactuals
 CHRONOS_SHOWN = REPEATED
 
 

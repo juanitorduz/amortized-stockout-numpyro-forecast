@@ -16,8 +16,7 @@ format:
       - margin=1.7cm
     number-sections: true
     colorlinks: true
-    fig-pos: "H"
-    tbl-pos: "H"
+    fig-pos: "tbp"
     include-in-header:
       text: |
         % An embedded notebook figure carries its size in pixels, which runs off the page.
@@ -27,8 +26,17 @@ format:
         \renewcommand{\includegraphics}[2][]{\originalincludegraphics[width=\linewidth]{#2}}
         \usepackage[font=small]{caption}
         \usepackage[compact]{titlesec}
-        % A table stays on one page: each one asks for the space it needs before it starts.
-        \usepackage{needspace}
+        % A table is a LaTeX tabular in a float (a pandoc table cannot float and leaves the rest of a page empty when it does not fit).
+        % The number check builds the lines of every tabular.
+        \usepackage{booktabs,array}
+        % Let a page take up to three floats and little text, and keep a page of floats for when they fill it.
+        \setcounter{topnumber}{3}
+        \setcounter{bottomnumber}{2}
+        \setcounter{totalnumber}{4}
+        \renewcommand{\topfraction}{0.9}
+        \renewcommand{\bottomfraction}{0.8}
+        \renewcommand{\textfraction}{0.08}
+        \renewcommand{\floatpagefraction}{0.8}
         % The tables with a verdict in every cell need the width for their four columns of results.
         \setlength{\tabcolsep}{4pt}
 ---
@@ -46,7 +54,7 @@ Clearly, three days of sales are not enough to fit a forecasting model to this s
 - The **prior**, which encodes what we expect from a typical series before we see its sales. In this work, we learn it by inference from the many series that do have a long history, as described in [*Amortization*](#sec-amortization).
 - The sales of the new series. Even three days tell us something about its level.
 
-The result is the **posterior**, that is, the distribution of the model's unknown quantities given both sources. The forecast and its uncertainty are then generated from it.
+The result is the **posterior**: the distribution of the model's unknown quantities given both sources. The forecast and its uncertainty are then generated from it.
 
 Since we want the forecast to reflect the latest data, the posterior has to be updated every time new sales arrive. At the scale of a retailer, with thousands of series, we compute it with stochastic variational inference (SVI), which turns inference into an optimization problem. Every update solves this problem again for the new series, and we call this a **refit**. In our experiments, the refit of a single series takes between $2.3$ and $3.2$ seconds.
 
@@ -149,21 +157,27 @@ As mentioned above, the observed sales are a censored version of the demand, sin
 
 At each origin we use the $1{,}000$ series with the highest sales before that origin, which we call the **panel**. @tbl-panel summarizes the four panels.
 
+::: {#tbl-panel tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{16\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.46\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+Forecast date & 2024-05-01 & 2024-05-15 & 2024-05-29 & 2024-06-12 \\
+Days since the jump of 2024-04-27 & $4$ & $18$ & $32$ & $46$ \\
+Products in the panel & $33$ & $33$ & $29$ & $30$ \\
+Series in the five largest products & $76\%$ & $80\%$ & $81\%$ & $79\%$ \\
+Days with an availability below one half & $19\%$ & $16\%$ & $14\%$ & $13\%$ \\
+Days with zero sales & $1.3\%$ & $1.4\%$ & $1.2\%$ & $1.3\%$ \\
+Mean daily sales of the median warm series (units) & $4.6$ & $4.9$ & $5.0$ & $5.0$ \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| Forecast date | 2024-05-01 | 2024-05-15 | 2024-05-29 | 2024-06-12 |
-| Days since the jump of 2024-04-27 | $4$ | $18$ | $32$ | $46$ |
-| Products in the panel | $33$ | $33$ | $29$ | $30$ |
-| Series in the five largest products | $76\%$ | $80\%$ | $81\%$ | $79\%$ |
-| Days with an availability below one half | $19\%$ | $16\%$ | $14\%$ | $13\%$ |
-| Days with zero sales | $1.3\%$ | $1.4\%$ | $1.2\%$ | $1.3\%$ |
-| Mean daily sales of the median warm series (units) | $4.6$ | $4.9$ | $5.0$ | $5.0$ |
+The panel of each origin. The shares of days and the sales are for the days before the forecast date.
 
-: The panel of each origin. The shares of days and the sales are for the days before the forecast date. {#tbl-panel tbl-colwidths="[40,15,15,15,15]"}
+:::
 
 A typical warm series sells about $5$ units per day. Three more things matter for the results. First, stockouts are frequent: depending on the origin, the availability is below one half on $13\%$ to $19\%$ of the days. Second, the series are far from independent. The panel covers about $30$ of the $865$ products in the dataset, and five of them hold more than three quarters of its series, which is why we repeat every comparison resampling the products.
 
@@ -220,13 +234,13 @@ $$
 
 Let's read the formula term by term:
 
-- The floor $\rho_s$ is the value of the factor at zero availability. In other words, a day without recorded stock still sells the share $\rho_s$ of the demand.
+- The floor $\rho_s$ is the value of the factor at zero availability, so a day without recorded stock still sells the share $\rho_s$ of the demand.
 - The saturating curve $1 - e^{-b_s \, a_{t,s}}$ has a simple interpretation. Suppose that purchase attempts arrive at random through the day, at rate $b_s$. Then this is the probability that at least one attempt arrives while the product is in stock. Since the curve is concave, half a day in stock sells more than half of the demand, and a larger $b_s$ bends the curve more.
 - The division by $1 - e^{-b_s}$ makes the factor exactly $1$ at full availability. Hence, the demand $\mu_{t,s}$ is what the series sells at full availability, and a forecast with $a_{t,s} = 1$ is a demand forecast.
 
 @fig-factor shows the factor at the median floor and curvature of two priors: the base prior, and the population prior for origin $76$ that we describe in [*Amortization*](#sec-amortization).
 
-::: {#fig-factor layout="[[-20,60,-20]]" fig-pos="t"}
+::: {#fig-factor layout="[[-20,60,-20]]"}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-availability-factor >}}
 
 The availability factor at the median of the base prior and at the median of the population prior for origin $76$.
@@ -265,50 +279,62 @@ We now answer the six questions of [*Motivation*](#sec-motivation) in the same o
 The score (CRPS, lower is better) of the cold series against the days of context, under planned availability.
 :::
 
+::: {#tbl-scores tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{27\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.40\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Mean over the four context lengths}} \\
+\texttt{amortized} & $1.520$ & $\mathbf{1.395}$ & $1.354$ & $\mathbf{1.408}$ \\
+\texttt{svi} & $1.534$ & $1.419$ & $1.367$ & $1.415$ \\
+\texttt{svi (base prior)} & $1.590$ & $1.579$ & $1.498$ & $1.527$ \\
+LightGBM & $1.843$ & $1.402$ & $\mathbf{1.325}$ & $1.564$ \\
+Chronos-2, inputs ahead & $\mathbf{1.467}$ & $1.548$ & $1.489$ & $1.505$ \\
+Chronos-2, last inputs repeated & $1.484$ & $1.631$ & $1.439$ & $1.504$ \\
+\multicolumn{5}{@{}l}{\textit{With $3$ days of context}} \\
+\texttt{amortized} & $1.431$ & $1.537$ & $1.391$ & $\mathbf{1.490}$ \\
+\texttt{svi} & $\mathbf{1.419}$ & $1.612$ & $1.406$ & $1.493$ \\
+\texttt{svi (base prior)} & $1.706$ & $1.981$ & $1.759$ & $1.834$ \\
+LightGBM & $1.742$ & $\mathbf{1.440}$ & $\mathbf{1.327}$ & $1.694$ \\
+Chronos-2, inputs ahead & $1.537$ & $1.893$ & $1.751$ & $1.630$ \\
+Chronos-2, last inputs repeated & $1.543$ & $1.933$ & $1.718$ & $1.630$ \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| *Mean over the four context lengths* |  |  |  |  |
-| `amortized` | $1.520$ | $\mathbf{1.395}$ | $1.354$ | $\mathbf{1.408}$ |
-| `svi` | $1.534$ | $1.419$ | $1.367$ | $1.415$ |
-| `svi (base prior)` | $1.590$ | $1.579$ | $1.498$ | $1.527$ |
-| LightGBM | $1.843$ | $1.402$ | $\mathbf{1.325}$ | $1.564$ |
-| Chronos-2, inputs ahead | $\mathbf{1.467}$ | $1.548$ | $1.489$ | $1.505$ |
-| Chronos-2, last inputs repeated | $1.484$ | $1.631$ | $1.439$ | $1.504$ |
-| *With $3$ days of context* |  |  |  |  |
-| `amortized` | $1.431$ | $1.537$ | $1.391$ | $\mathbf{1.490}$ |
-| `svi` | $\mathbf{1.419}$ | $1.612$ | $1.406$ | $1.493$ |
-| `svi (base prior)` | $1.706$ | $1.981$ | $1.759$ | $1.834$ |
-| LightGBM | $1.742$ | $\mathbf{1.440}$ | $\mathbf{1.327}$ | $1.694$ |
-| Chronos-2, inputs ahead | $1.537$ | $1.893$ | $1.751$ | $1.630$ |
-| Chronos-2, last inputs repeated | $1.543$ | $1.933$ | $1.718$ | $1.630$ |
+The score (CRPS, lower is better) of the cold series under planned availability. Bold marks the lowest score of an origin in each block. It does not mean that the difference is decided: @tbl-verdicts gives the verdicts.
 
-: The score (CRPS, lower is better) of the cold series under planned availability. Bold marks the lowest score of an origin in each block. It does not mean that the difference is decided: @tbl-verdicts gives the verdicts. {#tbl-scores tbl-colwidths="[40,15,15,15,15]"}
+:::
 
 Two patterns hold at every origin. First, on the mean over the context lengths the network and the refit have almost the same score. Second, the refit with the base prior is clearly behind with $3$ days of context, and the gap closes as the context grows. The ranking of LightGBM and Chronos-2, on the other hand, changes with the origin. For example, on the mean over the context lengths LightGBM has the highest score at origin $34$ and the lowest at origin $62$.
 
 Of course, not every difference in @tbl-scores is more than noise. This is why @tbl-verdicts compares the network with the other methods through the verdict rule of [*Experiment Design*](#sec-methods).
 
+::: {#tbl-verdicts tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{17\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.25\linewidth}llll@{}}
+\toprule
+\texttt{amortized} against & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+\texttt{svi} & $-0.9\%$ (better) & $-1.7\%$ (better) & $-0.9\%$ (better) & $-0.4\%$ (not worse) \\
+LightGBM & $-17.5\%$ (better) & $-0.5\%$ (undecided) & $+2.3\%$ (undecided) & $-9.9\%$ (better) \\
+LightGBM, $3$ days of context & $-17.8\%$ (better) & $+6.8\%$ (worse) & $+4.9\%$ (worse) & $-12.1\%$ (better) \\
+Chronos-2, inputs ahead & $+3.6\%$ (worse) & $\mathbf{-9.9\%}$ (better) & $\mathbf{-9.0\%}$ (better) & $\mathbf{-6.4\%}$ (better) \\
+Chronos-2, last inputs repeated & $+2.4\%$ (undecided) & $\mathbf{-14.5\%}$ (better) & $\mathbf{-5.9\%}$ (better) & $\mathbf{-6.4\%}$ (better) \\
+\bottomrule
+\end{tabular*}
 ```
 
-| `amortized` against | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|:---|:---|:---|:---|
-| `svi` | $-0.9\%$ (better) | $-1.7\%$ (better) | $-0.9\%$ (better) | $-0.4\%$ (not worse) |
-| LightGBM | $-17.5\%$ (better) | $-0.5\%$ (undecided) | $+2.3\%$ (undecided) | $-9.9\%$ (better) |
-| LightGBM, $3$ days of context | $-17.8\%$ (better) | $+6.8\%$ (worse) | $+4.9\%$ (worse) | $-12.1\%$ (better) |
-| Chronos-2, inputs ahead | $+3.6\%$ (worse) | $\mathbf{-9.9\%}$ (better) | $\mathbf{-9.0\%}$ (better) | $\mathbf{-6.4\%}$ (better) |
-| Chronos-2, last inputs repeated | $+2.4\%$ (undecided) | $\mathbf{-14.5\%}$ (better) | $\mathbf{-5.9\%}$ (better) | $\mathbf{-6.4\%}$ (better) |
+The score of `amortized` minus that of the other method, as a percentage of the latter, on the mean over the context lengths unless the row says otherwise. A negative number favors `amortized`. The verdict in parentheses is the one with the cold series resampled. Bold marks a difference that is decided ("better" or "worse") with the series resampled and also with the products resampled.
 
-: The score of `amortized` minus that of the other method, as a percentage of the latter, on the mean over the context lengths unless the row says otherwise. A negative number favors `amortized`. The verdict in parentheses is the one with the cold series resampled. Bold marks a difference that is decided ("better" or "worse") with the series resampled and also with the products resampled. {#tbl-verdicts tbl-colwidths="[28,18,18,18,18]"}
+:::
 
 ## Accuracy
 
-The first row of @tbl-verdicts answers the first question: the score of the network is slightly lower than the score of the refit at every origin. With the series resampled, the verdict is "better" at three origins and "not worse" at origin $76$. With the products resampled it is "not worse" at all four origins, which is why no cell of this row is bold.
+The first row of @tbl-verdicts answers the first question: the score of the network is slightly lower than the score of the refit at every origin. With the series resampled, the verdict is "better" at three origins and "not worse" at origin $76$. With the products resampled it is "not worse" at all four origins, so no cell of this row is bold.
 
 The two methods share the model and the prior, so this comparison isolates the inference method. In other words, the posterior of the network forecasts as well as the posterior of the refit it replaces, which is good! The picture is less favorable when both methods read the recorded availability of the forecast days instead of the plan. In this case the two scores are at most $0.6\%$ apart, and the verdict is no longer "better" at any origin: it is "not worse" at every origin with the series resampled and undecided at three origins with the products resampled.
 
@@ -316,19 +342,25 @@ The two methods share the model and the prior, so this comparison isolates the i
 
 To answer the second question we compare the refit under the two priors, `svi` and `svi (base prior)`, for each context length (@tbl-prior).
 
+::: {#tbl-prior tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{17\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.25\linewidth}llll@{}}
+\toprule
+\texttt{svi} against \texttt{svi (base prior)} & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+$3$ days of context & $\mathbf{-16.8\%}$ (better) & $\mathbf{-18.6\%}$ (better) & $\mathbf{-20.0\%}$ (better) & $\mathbf{-18.6\%}$ (better) \\
+$7$ days of context & $-1.4\%$ (not worse) & $\mathbf{-11.4\%}$ (better) & $\mathbf{-7.2\%}$ (better) & $\mathbf{-6.2\%}$ (better) \\
+$14$ days of context & $+3.7\%$ (worse) & $\mathbf{-4.9\%}$ (better) & $-3.1\%$ (better) & $-1.6\%$ (better) \\
+$28$ days of context & $+1.9\%$ (worse) & $-1.6\%$ (better) & $-1.6\%$ (better) & $+0.4\%$ (not worse) \\
+Mean over the four context lengths & $\mathbf{-3.5\%}$ (better) & $\mathbf{-10.1\%}$ (better) & $\mathbf{-8.7\%}$ (better) & $\mathbf{-7.3\%}$ (better) \\
+\bottomrule
+\end{tabular*}
 ```
 
-| `svi` against `svi (base prior)` | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|:---|:---|:---|:---|
-| $3$ days of context | $\mathbf{-16.8\%}$ (better) | $\mathbf{-18.6\%}$ (better) | $\mathbf{-20.0\%}$ (better) | $\mathbf{-18.6\%}$ (better) |
-| $7$ days of context | $-1.4\%$ (not worse) | $\mathbf{-11.4\%}$ (better) | $\mathbf{-7.2\%}$ (better) | $\mathbf{-6.2\%}$ (better) |
-| $14$ days of context | $+3.7\%$ (worse) | $\mathbf{-4.9\%}$ (better) | $-3.1\%$ (better) | $-1.6\%$ (better) |
-| $28$ days of context | $+1.9\%$ (worse) | $-1.6\%$ (better) | $-1.6\%$ (better) | $+0.4\%$ (not worse) |
-| Mean over the four context lengths | $\mathbf{-3.5\%}$ (better) | $\mathbf{-10.1\%}$ (better) | $\mathbf{-8.7\%}$ (better) | $\mathbf{-7.3\%}$ (better) |
+The score of `svi` minus that of `svi (base prior)`, as a percentage of the latter. A negative number favors the population prior. The verdicts and the bold are as in @tbl-verdicts.
 
-: The score of `svi` minus that of `svi (base prior)`, as a percentage of the latter. A negative number favors the population prior. The verdicts and the bold are as in @tbl-verdicts. {#tbl-prior tbl-colwidths="[28,18,18,18,18]"}
+:::
 
 As expected, the prior matters most when the data is scarce: with $3$ days of context the population prior lowers the score of the refit by $16.8\%$ to $20.0\%$, and the gain shrinks as the context grows. Origin $34$ is the exception, as the population prior makes the forecast worse there with $14$ and $28$ days of context. This is consistent with the jump of 2024-04-27, since these contexts contain the jump while the population prior of this origin comes from a fit that saw only $4$ days after it.
 
@@ -348,29 +380,35 @@ Overall, the verdict against LightGBM and Chronos-2 changes with the origin, so 
 
 A forecast interval is only useful if it contains the sales as often as it claims. @tbl-coverage reports the share of the sales inside the $90\%$ interval, first for every method and then for the network in more detail.
 
+::: {#tbl-coverage tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{32\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.46\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{All forecast days and context lengths}} \\
+\texttt{amortized} & $88.8\%$ ($-2.4$) & $94.2\%$ ($+3.2$) & $93.9\%$ ($+2.8$) & $92.1\%$ ($\mathbf{+0.5}$) \\
+\texttt{svi} & $85.6\%$ ($-5.0$) & $92.6\%$ ($+1.9$) & $91.7\%$ ($+1.0$) & $88.9\%$ ($-2.1$) \\
+\texttt{svi (base prior)} & $91.8\%$ ($\mathbf{+0.0}$) & $95.5\%$ ($+3.7$) & $95.0\%$ ($+3.3$) & $93.2\%$ ($+1.2$) \\
+LightGBM & $70.3\%$ ($-19.7$) & $81.7\%$ ($-8.3$) & $79.9\%$ ($-10.1$) & $66.9\%$ ($-23.1$) \\
+Chronos-2, inputs ahead & $91.3\%$ ($-0.1$) & $92.7\%$ ($\mathbf{+1.2}$) & $92.5\%$ ($\mathbf{+0.6}$) & $91.3\%$ ($-0.9$) \\
+Chronos-2, last inputs repeated & $89.8\%$ ($-1.4$) & $93.0\%$ ($+1.3$) & $93.1\%$ ($+1.1$) & $89.8\%$ ($-2.1$) \\
+\multicolumn{5}{@{}l}{\textit{The network in detail}} \\
+$3$ days of context & $93.8\%$ (fail) & $97.0\%$ (fail) & $97.5\%$ (fail) & $95.1\%$ (fail) \\
+$7$ days of context & $91.6\%$ (fail) & $95.0\%$ (fail) & $95.8\%$ (fail) & $94.8\%$ (fail) \\
+$14$ days of context & $87.7\%$ (fail) & $93.1\%$ (pass) & $92.5\%$ (pass) & $90.6\%$ (pass) \\
+$28$ days of context & $81.9\%$ (fail) & $91.5\%$ (pass) & $89.6\%$ (pass) & $87.7\%$ (fail) \\
+$28$ days of context, days below half availability & $56.6\%$ & $47.5\%$ & $24.8\%$ & $54.2\%$ \\
+All days and context lengths, recorded availability & $93.4\%$ & $97.9\%$ & $97.0\%$ & $96.6\%$ \\
+Sales above the interval, all days and context lengths & $8.7\%$ & $3.0\%$ & $1.0\%$ & $4.5\%$ \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| *All forecast days and context lengths* |  |  |  |  |
-| `amortized` | $88.8\%$ ($-2.4$) | $94.2\%$ ($+3.2$) | $93.9\%$ ($+2.8$) | $92.1\%$ ($\mathbf{+0.5}$) |
-| `svi` | $85.6\%$ ($-5.0$) | $92.6\%$ ($+1.9$) | $91.7\%$ ($+1.0$) | $88.9\%$ ($-2.1$) |
-| `svi (base prior)` | $91.8\%$ ($\mathbf{+0.0}$) | $95.5\%$ ($+3.7$) | $95.0\%$ ($+3.3$) | $93.2\%$ ($+1.2$) |
-| LightGBM | $70.3\%$ ($-19.7$) | $81.7\%$ ($-8.3$) | $79.9\%$ ($-10.1$) | $66.9\%$ ($-23.1$) |
-| Chronos-2, inputs ahead | $91.3\%$ ($-0.1$) | $92.7\%$ ($\mathbf{+1.2}$) | $92.5\%$ ($\mathbf{+0.6}$) | $91.3\%$ ($-0.9$) |
-| Chronos-2, last inputs repeated | $89.8\%$ ($-1.4$) | $93.0\%$ ($+1.3$) | $93.1\%$ ($+1.1$) | $89.8\%$ ($-2.1$) |
-| *The network in detail* |  |  |  |  |
-| $3$ days of context | $93.8\%$ (fail) | $97.0\%$ (fail) | $97.5\%$ (fail) | $95.1\%$ (fail) |
-| $7$ days of context | $91.6\%$ (fail) | $95.0\%$ (fail) | $95.8\%$ (fail) | $94.8\%$ (fail) |
-| $14$ days of context | $87.7\%$ (fail) | $93.1\%$ (pass) | $92.5\%$ (pass) | $90.6\%$ (pass) |
-| $28$ days of context | $81.9\%$ (fail) | $91.5\%$ (pass) | $89.6\%$ (pass) | $87.7\%$ (fail) |
-| $28$ days of context, days below half availability | $56.6\%$ | $47.5\%$ | $24.8\%$ | $54.2\%$ |
-| All days and context lengths, recorded availability | $93.4\%$ | $97.9\%$ | $97.0\%$ | $96.6\%$ |
-| Sales above the interval, all days and context lengths | $8.7\%$ | $3.0\%$ | $1.0\%$ | $4.5\%$ |
+The share of the sales inside the $90\%$ forecast interval, under planned availability unless the row says otherwise. First block: the offset from the nominal level of the method is in parentheses, in percentage points, and bold marks the smallest absolute offset of an origin. The nominal level of a method is $90\%$ plus $5\%$ times the share of its intervals that start at zero, which gives $90.0\%$ to $92.1\%$. Second block: a context length passes when the interval contains between $85\%$ and $95\%$ of the sales in each of the three parts of the horizon, and $5\%$ of the sales are expected above the interval.
 
-: The share of the sales inside the $90\%$ forecast interval, under planned availability unless the row says otherwise. First block: the offset from the nominal level of the method is in parentheses, in percentage points, and bold marks the smallest absolute offset of an origin. The nominal level of a method is $90\%$ plus $5\%$ times the share of its intervals that start at zero, which gives $90.0\%$ to $92.1\%$. Second block: a context length passes when the interval contains between $85\%$ and $95\%$ of the sales in each of the three parts of the horizon, and $5\%$ of the sales are expected above the interval. {#tbl-coverage tbl-colwidths="[40,15,15,15,15]"}
+:::
 
 Overall, the intervals of the network are off their nominal level by at most $3.2$ points. This level is a little above $90\%$ (between $91.0\%$ and $91.5\%$ for the network), as an interval that starts at zero cannot miss from below. Chronos-2 is somewhat closer to its own level at three of the four origins, and the intervals of LightGBM are far too narrow at every origin.
 
@@ -388,9 +426,9 @@ So, is the forecast good enough with these intervals? The CRPS scores the whole 
 
 So far, every forecast is a forecast of the sales under the availability a method is given. To answer the fifth question we now change that availability. We start with the model itself, and then compare it with LightGBM and Chronos-2.
 
-Recall that the availability factor is exactly $1$ at full availability. Hence, setting $a_{t,s} = 1$ on the forecast days turns the sales forecast of the model into a demand forecast. @fig-demand shows what this looks like for six cold series of origin $76$ with $28$ days of context. For each series we plot two forecasts of the network from the same posterior draws: the sales forecast given the availability recorded on the forecast days, and the demand forecast at full availability.
+The availability factor is exactly $1$ at full availability, so setting $a_{t,s} = 1$ on the forecast days turns the sales forecast of the model into a demand forecast. @fig-demand shows what this looks like for six cold series of origin $76$ with $28$ days of context. For each series we plot two forecasts of the network from the same posterior draws: the sales forecast given the availability recorded on the forecast days, and the demand forecast at full availability.
 
-::: {#fig-demand fig-pos="t"}
+::: {#fig-demand}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-demand >}}
 
 Six cold series of origin $76$, with the last $14$ days of their context and the $14$ forecast days. The black line is the sales and the blue line the recorded availability (right axis). The orange line and band are the mean and the $90\%$ interval of the network's sales forecast under the recorded availability. The green ones are those of its demand forecast, at an availability of $1$. Note that the sales forecast reads the availability of the forecast days, which is not known at the forecast date.
@@ -414,23 +452,29 @@ We cannot score a counterfactual, as the dataset does not record the demand. The
 The top row shows one cold series of origin $76$ with a planned availability of $79\%$. Its sales are black. The lines are the mean forecast of each method under the plan (dashed) and at full availability (solid), and the bands are the $90\%$ intervals (lighter under the plan). The bottom row shows the lift of each cold series at the four origins against its planned availability.
 :::
 
+::: {#tbl-lift tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{21\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.50\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+\texttt{amortized}, median lift & $+7.8\%$ & $+5.7\%$ & $+3.0\%$ & $+3.7\%$ \\
+\texttt{amortized}, median lift with a plan below $80\%$ & $+20.9\%$ & $+14.4\%$ & $+18.4\%$ & $+21.9\%$ \\
+\texttt{amortized}, series with a negative lift & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ \\
+LightGBM, median lift & $-2.1\%$ & $-3.1\%$ & $-6.5\%$ & $-7.2\%$ \\
+LightGBM, median lift with a plan below $80\%$ & $-5.5\%$ & $-7.9\%$ & $-12.9\%$ & $-12.2\%$ \\
+LightGBM, series with a negative lift & $86.0\%$ & $83.5\%$ & $94.0\%$ & $89.5\%$ \\
+Chronos-2, median lift & $+1.3\%$ & $+0.4\%$ & $+0.5\%$ & $+0.9\%$ \\
+Chronos-2, median lift with a plan below $80\%$ & $+2.7\%$ & $+0.3\%$ & $+2.2\%$ & $+7.4\%$ \\
+Chronos-2, series with a negative lift & $14.5\%$ & $30.5\%$ & $31.5\%$ & $24.5\%$ \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| `amortized`, median lift | $+7.8\%$ | $+5.7\%$ | $+3.0\%$ | $+3.7\%$ |
-| `amortized`, median lift with a plan below $80\%$ | $+20.9\%$ | $+14.4\%$ | $+18.4\%$ | $+21.9\%$ |
-| `amortized`, series with a negative lift | $\mathbf{0.0\%}$ | $\mathbf{0.0\%}$ | $\mathbf{0.0\%}$ | $\mathbf{0.0\%}$ |
-| LightGBM, median lift | $-2.1\%$ | $-3.1\%$ | $-6.5\%$ | $-7.2\%$ |
-| LightGBM, median lift with a plan below $80\%$ | $-5.5\%$ | $-7.9\%$ | $-12.9\%$ | $-12.2\%$ |
-| LightGBM, series with a negative lift | $86.0\%$ | $83.5\%$ | $94.0\%$ | $89.5\%$ |
-| Chronos-2, median lift | $+1.3\%$ | $+0.4\%$ | $+0.5\%$ | $+0.9\%$ |
-| Chronos-2, median lift with a plan below $80\%$ | $+2.7\%$ | $+0.3\%$ | $+2.2\%$ | $+7.4\%$ |
-| Chronos-2, series with a negative lift | $14.5\%$ | $30.5\%$ | $31.5\%$ | $24.5\%$ |
+The lift at full availability of the cold series, with $28$ days of context. Bold marks the lowest share of series with a negative lift. The network has none by construction, as its availability factor cannot lower a forecast.
 
-: The lift at full availability of the cold series, with $28$ days of context. Bold marks the lowest share of series with a negative lift. The network has none by construction, as its availability factor cannot lower a forecast. {#tbl-lift tbl-colwidths="[48,13,13,13,13]"}
+:::
 
 The three methods disagree. The lift of the network is never negative, and it grows as the plan falls, which is just the shape of the availability factor. LightGBM, in contrast, lowers its forecast for $83.5\%$ to $94.0\%$ of the series, and more so for the series with a low plan. Chronos-2 lies in between, as its lifts are mostly positive but much smaller than those of the network. Even the series whose plan is already $1$ get a lift between $-5.1\%$ and $1.5\%$, which can only come from the other cold series that Chronos-2 reads with them.
 
@@ -438,28 +482,34 @@ The sign of LightGBM is consistent with how the recorded availability arises. A 
 
 Let's also look at the days with a stockout when the methods do read their recorded availability (@tbl-stockout).
 
+::: {#tbl-stockout tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{27\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.40\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Planned availability}} \\
+\texttt{amortized} & $2.61$ & $3.23$ & $3.61$ & $2.26$ \\
+\texttt{svi} & $2.61$ & $3.28$ & $3.67$ & $2.29$ \\
+\texttt{svi (base prior)} & $\mathbf{2.53}$ & $\mathbf{3.11}$ & $3.53$ & $\mathbf{2.23}$ \\
+LightGBM & $2.63$ & $3.63$ & $3.74$ & $2.47$ \\
+Chronos-2, inputs ahead & $2.73$ & $3.21$ & $3.39$ & $2.37$ \\
+Chronos-2, last inputs repeated & $2.86$ & $3.20$ & $\mathbf{3.26}$ & $2.40$ \\
+\multicolumn{5}{@{}l}{\textit{Recorded availability}} \\
+\texttt{amortized} & $1.75$ ($-33\%$) & $0.78$ ($-76\%$) & $0.88$ ($-76\%$) & $\mathbf{0.55}$ ($-76\%$) \\
+\texttt{svi} & $\mathbf{1.72}$ ($-34\%$) & $\mathbf{0.76}$ ($-77\%$) & $\mathbf{0.86}$ ($-77\%$) & $0.55$ ($-76\%$) \\
+\texttt{svi (base prior)} & $1.81$ ($-29\%$) & $0.91$ ($-71\%$) & $1.12$ ($-68\%$) & $0.71$ ($-68\%$) \\
+LightGBM & $1.80$ ($-31\%$) & $0.92$ ($-75\%$) & $0.92$ ($-75\%$) & $0.63$ ($-74\%$) \\
+Chronos-2, inputs ahead & $2.69$ ($-1\%$) & $3.13$ ($-3\%$) & $3.19$ ($-6\%$) & $2.26$ ($-5\%$) \\
+Chronos-2, last inputs repeated & $2.83$ ($-1\%$) & $3.14$ ($-2\%$) & $3.13$ ($-4\%$) & $2.33$ ($-3\%$) \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| *Planned availability* |  |  |  |  |
-| `amortized` | $2.61$ | $3.23$ | $3.61$ | $2.26$ |
-| `svi` | $2.61$ | $3.28$ | $3.67$ | $2.29$ |
-| `svi (base prior)` | $\mathbf{2.53}$ | $\mathbf{3.11}$ | $3.53$ | $\mathbf{2.23}$ |
-| LightGBM | $2.63$ | $3.63$ | $3.74$ | $2.47$ |
-| Chronos-2, inputs ahead | $2.73$ | $3.21$ | $3.39$ | $2.37$ |
-| Chronos-2, last inputs repeated | $2.86$ | $3.20$ | $\mathbf{3.26}$ | $2.40$ |
-| *Recorded availability* |  |  |  |  |
-| `amortized` | $1.75$ ($-33\%$) | $0.78$ ($-76\%$) | $0.88$ ($-76\%$) | $\mathbf{0.55}$ ($-76\%$) |
-| `svi` | $\mathbf{1.72}$ ($-34\%$) | $\mathbf{0.76}$ ($-77\%$) | $\mathbf{0.86}$ ($-77\%$) | $0.55$ ($-76\%$) |
-| `svi (base prior)` | $1.81$ ($-29\%$) | $0.91$ ($-71\%$) | $1.12$ ($-68\%$) | $0.71$ ($-68\%$) |
-| LightGBM | $1.80$ ($-31\%$) | $0.92$ ($-75\%$) | $0.92$ ($-75\%$) | $0.63$ ($-74\%$) |
-| Chronos-2, inputs ahead | $2.69$ ($-1\%$) | $3.13$ ($-3\%$) | $3.19$ ($-6\%$) | $2.26$ ($-5\%$) |
-| Chronos-2, last inputs repeated | $2.83$ ($-1\%$) | $3.14$ ($-2\%$) | $3.13$ ($-4\%$) | $2.33$ ($-3\%$) |
+The score (CRPS, lower is better) on the forecast days with an availability below one half, over the four context lengths. The second block gives the change against the plan in parentheses. Bold marks the lowest score of an origin in each block, on the unrounded values.
 
-: The score (CRPS, lower is better) on the forecast days with an availability below one half, over the four context lengths. The second block gives the change against the plan in parentheses. Bold marks the lowest score of an origin in each block, on the unrounded values. {#tbl-stockout tbl-colwidths="[40,15,15,15,15]"}
+:::
 
 Given the recorded availability, the scores of the model and of LightGBM fall by $29\%$ to $77\%$ on these days, while those of Chronos-2 fall by $6\%$ at most. LightGBM therefore does use the availability of a stockout day to forecast its sales, and it does so well, but nothing in it says how the availability acts on the sales. The model states this explicitly, so its answer to a what-if question has the right sign by construction, and its parameters tell us how large the effect is (@fig-factor). Of course, this answer still rests on the model assumptions: the shape of the factor, and a recorded availability that does not depend on the demand of the day.
 
@@ -467,22 +517,28 @@ Given the recorded availability, the scores of the model and of LightGBM fall by
 
 The network requires training in advance, and in exchange it is faster for every new series. @tbl-cost shows the wall times measured on one laptop.
 
+::: {#tbl-cost tbl-pos="tbp"}
+
 ```{=latex}
-\needspace{19\baselineskip}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{0.54\linewidth}rrrr@{}}
+\toprule
+ & origin $34$ & origin $48$ & origin $62$ & origin $76$ \\
+\midrule
+Network, $1$ new series (s) & $\mathbf{0.26}$ & $\mathbf{0.24}$ & $\mathbf{0.27}$ & $\mathbf{0.23}$ \\
+Refit, $1$ new series (s) & $3.0$ & $2.7$ & $3.2$ & $2.3$ \\
+Network, $200$ new series (s) & $\mathbf{0.55}$ & $\mathbf{0.53}$ & $\mathbf{0.56}$ & $\mathbf{0.51}$ \\
+Refit, $200$ new series (s) & $35.0$ & $35.9$ & $34.9$ & $36.5$ \\
+Warm fit, once per origin (s) & $118$ & $141$ & $165$ & $184$ \\
+Simulation and training of one network, once per origin (s) & $585$ & $546$ & $556$ & $553$ \\
+Break-even, new series one at a time & $213$ & $221$ & $190$ & $272$ \\
+Break-even, new series in batches of $200$ & $3{,}400$ & $3{,}100$ & $3{,}200$ & $3{,}100$ \\
+\bottomrule
+\end{tabular*}
 ```
 
-| | origin $34$ | origin $48$ | origin $62$ | origin $76$ |
-|:---|---:|---:|---:|---:|
-| Network, $1$ new series (s) | $\mathbf{0.26}$ | $\mathbf{0.24}$ | $\mathbf{0.27}$ | $\mathbf{0.23}$ |
-| Refit, $1$ new series (s) | $3.0$ | $2.7$ | $3.2$ | $2.3$ |
-| Network, $200$ new series (s) | $\mathbf{0.55}$ | $\mathbf{0.53}$ | $\mathbf{0.56}$ | $\mathbf{0.51}$ |
-| Refit, $200$ new series (s) | $35.0$ | $35.9$ | $34.9$ | $36.5$ |
-| Warm fit, once per origin (s) | $118$ | $141$ | $165$ | $184$ |
-| Simulation and training of one network, once per origin (s) | $585$ | $546$ | $556$ | $553$ |
-| Break-even, new series one at a time | $213$ | $221$ | $190$ | $272$ |
-| Break-even, new series in batches of $200$ | $3{,}400$ | $3{,}100$ | $3{,}200$ | $3{,}100$ |
+Wall times in seconds on one laptop, and the number of new series after which the network has paid back its simulation and training. Bold marks the faster of the network and the refit.
 
-: Wall times in seconds on one laptop, and the number of new series after which the network has paid back its simulation and training. Bold marks the faster of the network and the refit. {#tbl-cost tbl-colwidths="[48,13,13,13,13]"}
+:::
 
 For a batch of $200$ new series the network is more than $60$ times faster than the refit. In exchange, the simulations and the training of one network take between $9$ and $10$ minutes per origin. The network pays this back after a few hundred new series when they arrive one at a time, and after a few thousand in batches of $200$, as the refit of a batch costs less per series.
 
