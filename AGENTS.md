@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents (and people) who work in this repository. The conventions are those of [`numpyro_forecast`](https://github.com/juanitorduz/numpyro_forecast/blob/main/AGENTS.md), reduced to what applies here.
+Guidance for coding agents (and people) who work in this repository. The conventions are those of [`numpyro_forecast`](https://github.com/juanitorduz/numpyro_forecast/blob/main/AGENTS.md), reduced to what applies here. The *Writing* section below replaces the one of that file.
 
 ## What this is
 
@@ -65,6 +65,7 @@ Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert an
 - No `print` in code cells, no `plt.show()`, no global `pl.Config` calls. Put a summary number in the title or as an annotation of the figure it describes. A short preview of a table (`df.head()`) is fine: round its numbers and keep it short.
 - Define a function in the cell of its first use. Every `for` loop has a blank line before and after it.
 - The notebook loads results. It does not fit a model.
+- Every code cell gets a one-sentence lead-in that says what we do and why. The setup cell under `## Prepare Notebook` needs none. Explain a code idea the reader needs and how to read a figure with a non-standard encoding, and leave out what the plotting call does.
 - Read every number in the prose from the executed outputs, and read the prose again after every rerun. Every claim about the results is visible in a figure, a table or an `assert`. A claim from theory needs a derivation or a citation instead.
 - Treat a question in a review as a question. Check it, and push back with the reason when the suggestion does not hold. Put the answer in the notebook only when the reader needs it.
 
@@ -80,76 +81,81 @@ Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert an
 
 ## Writing
 
-These rules apply to the markdown cells of the notebook, to `README.md` and to `docs/`. The baseline is ASD-STE100 simplified technical English: short sentences, active voice, one idea per sentence, the same word for the same thing.
+These rules apply to the markdown cells of the notebook, to `README.md`, to `docs/` and to the text of a pull request. The text to match is the white paper, `docs/white_paper/v1/amortized-stockout-numpyro-forecast-v1.qmd`. Before you write prose, read its *Introduction* and the part of *Results* closest to your topic. Before you commit, put each paragraph you wrote next to one of its paragraphs.
 
-- No em-dashes. Use a colon, a comma, parentheses or a new sentence, whichever reads most cleanly.
-- No hard line breaks in prose. Write one line per paragraph and one line per bullet. Code blocks, tables and lists keep their line breaks.
+The voice comes from three posts of the author: [Demand Forecasting with Censored Likelihood](https://juanitorduz.github.io/demand/), [Probabilistic Time Series Analysis](https://www.pymc-labs.com/blog-posts/probabilistic-forecasting) and [Cohort Revenue & Retention Analysis](https://www.pymc-labs.com/blog-posts/cohort-revenue-retention). Read the first one for how a notebook leads into a code cell. Where a post, a checklist of AI patterns or the `AGENTS.md` of `numpyro_forecast` disagrees with the paper, the paper wins.
+
+Four mechanical rules hold everywhere:
+
+- Use a comma, a colon, parentheses or a new sentence where an em-dash or a semicolon would go. The text has neither. A colon introduces a list or a single explanation.
+- Write one line per paragraph and one line per bullet. Code blocks, tables and lists keep their line breaks.
 - Use American English spelling.
-- No fake citations. Cite only sources that exist, link each one inline and check its URL.
+- Cite only sources that exist, link each one inline and check its URL.
+
+### Voice
+
+- Use "we" for what the text does, "let's" for transitions and "you" for advice ("We would expect", not "One would expect"). The passive is fine when the actor does not matter ("the prior learned from the warm series").
+- A sentence carries a claim together with its reason or its consequence ("as", "since", "so"). A paragraph has one to four sentences, and at most two of them open with a connective ("In practice", "For example", "Hence", "However", "Overall"). The others open with their subject or with the context that links them to the sentence before ("With $3$ days of context", "At origin $34$"). Every sentence has a subject and a verb.
+- A connective does its job: "Hence" draws a consequence, "In other words" restates, and "on the other hand" opposes two things. Each of "Note that", "In other words", "Recall that", "that is,", "whereas" and "which is why" appears at most once per `##` section.
+- A count that the text announces ("three reasons") matches what follows. A summary says what we saw ("We saw that", "We also saw"), in place of "First" to "Fifth".
+- Keep one "of" per noun phrase, and use a compound, a possessive or a participle for the rest ("each series' scale", "the network's forecast", "the discount and promotion effects").
+- Use the terms of the field (censored demand, baseline, covariates, global model), the precise statistical term ("right-skewed", "a point mass at zero") and the simplest term of the domain ("the next two weeks", not "a horizon of $14$ steps"). Explain a technical phrase at its first use, and keep one name per thing after its definition: the warm series are "the warm series" from then on. Write "the data is".
+- In prose a method has its plain name (the network, the refit, the refit with the base prior, LightGBM, Chronos-2). Its label goes in backticks where the text points at a row or a legend entry (`amortized`, `svi`, `svi (base prior)`).
+- Say plainly what a number shows, once the number is there (the paper does it once, with "which is good!" after the comparison with the refit). "As expected" needs the expectation earlier in the text (a claim of *Claims*, a property of the model). Hedge a cause that no output tests ("consistent with", "the likely reason"). Every judgment has a number or an output behind it, and an adjective replaces a number only when the table or the figure next to it shows that number. Use modest verbs ("check", "confirm", "see", "support") and at most two exclamation marks per text.
+- Every sentence says something about the problem, the model or the result, in plain verbs ("makes the forecast worse", not "pulls the forecast the wrong way"), without hype words and without emoji. A result is stated once, as a plain statement with its evidence.
+- When you rewrite a text, keep its claims, their scope and the strength of its hedges, and add no judgment.
+- A full question and its answer is fine a few times per text. A side note opens with `**Remark:**`.
 
 ### Prose
 
-- Write in the voice of the existing notebook: succinct, precise, no hype, no jokes, no metaphors. The model sentence comes from its intro: "For a new series the network returns posterior draws of its parameters and current state in a fraction of a second, and the model turns them into a forecast."
-- The introduction is one connected story: a concrete case of the problem, why it is hard, the key references, what the notebook does, what it keeps simple on purpose and what it assumes of the reader. It states the estimand and the method before any math or code.
-- List the assumptions and the scope as bullets, for example `- **Planned availability:** A forecast reads the mean availability of the last $7$ days of its series.`, not as one compressed sentence.
-- Use the words of the domain and the simplest term ("the next two weeks", not "a horizon of $14$ steps"). Explain a technical phrase at its first use.
-- Introduce a concept before the text uses it, or point to the section that defines it.
-- When a later section uses a metric again, recall it in one sentence (the CRPS, lower is better).
-- Justify a claim that is not obvious in one or two steps, or cite its source. When a check fails or a figure shows a pattern, explain why instead of only reporting it. Read the sign or size of a parameter in domain terms (an availability floor $\rho_s$ near zero means a day without stock sells almost nothing).
-- Give a small worked example or plot before you use a concept on the data. Explain the idea of a non-trivial function in the markdown cell above it.
-- Motivate a step by what it shows the reader, not by what the code needs.
-- A variant we do not study gets one sentence at most. The main text draws no analogy to the API of another library and does not mention unreleased library features.
-- Link background with "For more details, see ..." (the `numpyro_forecast` fresh retail stockout example, an introduction to SVI) instead of explaining it again.
+- The introduction is one connected story. It goes from the general problem and its place in a business to a concrete case, then to why it is hard, the key references, what the text does, what it keeps simple on purpose and what it assumes of the reader. It states the estimand and the method before any math or code.
+- Introduce a concept before the text uses it, or point to the section that defines it. When a later section uses a metric again, recall it in one sentence (the CRPS, lower is better).
+- Justify a claim that is not obvious in one or two steps, or cite its source. When a check fails or a figure shows a pattern, explain why. Read the sign or size of a parameter in domain terms (an availability floor $\rho_s$ near zero means a day without stock sells almost nothing).
+- Give a small worked example or plot before you use a concept on the data, and explain the idea of a non-trivial function in the markdown cell above it. Motivate a step by what it shows the reader.
+- A variant we do not study gets one sentence at most. Link background with "For more details, see ..." (the `numpyro_forecast` fresh retail stockout example, an introduction to SVI) instead of explaining it again.
+
+### Lists and Tables
+
+- Reasons, the reading of a figure or a table and the conclusions of the paper are paragraphs. The notebook's *Key Findings* and the findings that close an introduction are lists.
+- Use a list where the items are parallel and the reader looks them up: steps in order (numbered), the parts of a design, the methods, the assumptions, the limitations, the next steps. An item is made of full sentences, and the first one holds the claim with its evidence ("The network can replace the refit: its forecasts are as accurate at the four forecast dates"). When you remove a bold lead, merge what it says into that sentence.
+- Bold only a term that an item defines (`- **Context.** A method sees only the last $k$ days of a cold series.`) or a label that the text refers to (C1 to C5).
+- In the paper and the `README`, put results in a table with the origins as columns, and keep the same methods in every table of scored results. Fix the rows and the rule for bold before you compute the table (the lowest score of a column, a difference that is decided), and decide bold on the unrounded values. The caption says what bold means, what it does not mean and which series and days the rows cover. The notebook shows its tables as polars frames, without bold.
+- Right after every figure and table, a short paragraph opens with the takeaway (a trend, a pattern, a consequence) and gives the number that carries it. The table or the figure reports the values and the prose reads them: a sentence holds at most two results, where a range counts as one and a label (an origin, a context length) does not count. The takeaway is never invented.
 
 ### Math
 
 - Define every symbol in prose before its display formula, and the estimand before the estimator.
 - One letter means one thing: $k$ is the context length everywhere. The indices show how a symbol varies ($\rho_s$ differs by series). Use the notation of the field and relate it to the notation of the key reference.
 - Write the data generating process of every model as a LaTeX block, and tie each formula to the code that implements it: `src/model.py`, `panel_model`, the transforms in `unpack`, the links in `_LINKS`.
-- Put integrals and multi-step derivations in display math, one formula per line. Never write an integral inline, and never leave a blank line inside an `align*` block.
-- Write distributions as `\text{Normal}` (also `\text{LogNormal}`, `\text{MultivariateNormal}`), never `\mathcal{N}`. Use `\text{E}` for expectations, `\text{P}` for probabilities, `\perp` for independence and `\mid` for conditioning.
+- Put integrals and multi-step derivations in display math, one formula per line, with no blank line inside an `align*` block.
+- Write distributions as `\text{Normal}` (also `\text{LogNormal}`, `\text{MultivariateNormal}`). Use `\text{E}` for expectations, `\text{P}` for probabilities, `\perp` for independence and `\mid` for conditioning.
 - Add a short remark for a natural variant of a formula.
-
-### Voice
-
-- Use "we" for what the notebook does, "let's" for transitions and "you" for advice. Never write impersonally.
-- Every code cell gets a one-sentence lead-in that says what we do and why. The setup cell under `## Prepare Notebook` needs none. Do not narrate the plotting call or restate what the code shows. Do explain a code idea the reader needs, and how to read a figure with a non-standard encoding.
-- Right after every figure and table, one or two sentences or a short bullet list give the takeaway (a trend, a pattern, a consequence) and the number that carries it. They do not recite every value, and they never invent a takeaway.
-- Use plain signposts ("First", "Next", "Now", "Finally", "Note that", "Recall", "In other words"). Open a paragraph with the context that leads to its step. A full question and its answer is fine a few times per notebook. A short question fragment ("Why the floor?") is not.
-- End a section with a transition to the next one, not on a code detail.
-- Say plainly whether a check passed, after its number ("which is good!", "quite reasonable"). Use at most one exclamation mark per section. An adjective never replaces a number that is available.
-
-### Sentences and paragraphs
-
-- A paragraph holds one idea in one to three sentences, about $30$ words on average. Do not pack many numbers into one sentence.
-- Write several items (methods, origins, metrics) as a bullet list, and steps in order as a numbered list.
-- Prefer full stops and never use a semicolon. A colon introduces only a list or a single explanation. Do not stage a reveal with a contrast and a colon, and do not write aphorisms.
-- Every sentence has a subject and a verb. Do not open a paragraph with a verbless phrase and a colon. For example, "Same bar as the first run: ..." becomes "We hold the SVI refit to the same bar as the first run:".
-- Do not use bold run-in pseudo-headings in a paragraph. The one exception is a side note opened with `**Remark:**`.
-- Do not comment on the notebook or the writing, and do not repeat a stock sentence.
-- Use modest verbs ("check", "confirm", "see", "support"), not "prove" or "certify". Write "consistent with" for a cause that no output tests.
-- Use the precise statistical term ("right-skewed", "a point mass at zero").
-- Use italics for a single word. Bold a new term where it is defined (the **context window**, the **population prior**). Elsewhere, bold at most one key term per sentence.
-- Refer to a section by its name in italics ("*Calibration over the horizon* counts those cells.").
 
 ### Formatting
 
-- Every number in prose is in math mode: `$90\%$` interval, `$200$` cold series, `$k = 3$`, `$10{,}000$` resamples, with thousands grouped by `{,}`. Percentages and interval levels are in LaTeX in plot labels too. Dates stay plain (2024-04-27).
+- Write a quantity in digits and in math mode: a measurement, a parameter value, a count that the design or a table holds (`$90\%$` interval, `$200$` cold series, `$3$` days of context, `$10{,}000$` resamples, with thousands grouped by `{,}`). A small count of things that the sentence names stays a word ("two patterns", "at three origins"). Percentages and interval levels are in LaTeX in plot labels too. Dates stay plain (2024-04-27).
 - Show the arithmetic behind a derived count, for example where the $20$ coordinates of $u_s$ come from.
 - Column, variable, parameter, function and class names go in backticks (`availability`, `discount_magnitude`, `log_scale`, `unique_id`, `AutoETS`).
+- Use italics for a single word and for the name of a section ("*Calibration over the horizon* counts those cells."). Bold a new term where it is defined (the **context window**, the **population prior**). In a paragraph nothing else is bold, except the `**Remark:**` that opens a side note.
 - Ground a modeling decision in a linked paper or post, and quote the passage in a `>` block when it carries the argument.
 
 ### Structure
 
 - Notebook headings are short Title Case noun phrases of one to four words, without numbers. An H2 has no question, no "vs" and no colon subtitle.
 - The notebook follows this skeleton: intro, `## Prepare Notebook`, data, model, the amortizer and its diagnostics, forecasts and scores, `## Claims`, `## Conclusion` (with `### Key Findings`, `### Model Limitations` and `### Recommendations`), `## Next Steps`, `## Appendix`, `## References`.
-- Split a long section into `###` subsections. A section that introduces a concept starts with what it is and why we care.
-- After the problem, the intro gives a numbered outline whose items match the H2 headings.
-- List items open with a bold lead.
+- Split a long section into `###` subsections. A section that introduces a concept starts with what it is and why we care, and it may end with a transition when the next step is not obvious.
+- After the problem, the intro gives a numbered outline. Each item is a sentence that names its section in italics, as the six questions of the paper do.
 - Each section holds one idea, in the order a reader needs it. Remove a section, figure or paragraph that adds nothing, including a figure without a takeaway.
 - Keep the compared methods in one order everywhere (lists, tables, legends, colors): the order in which the notebook introduces them.
-- *Key Findings* are general lessons that could carry over to other data, with noun-phrase leads. The numbers stay in *Claims*. *Model Limitations* is a bullet list, and *Recommendations* and *Next Steps* are numbered lists.
+- *Key Findings* say what we saw in this study and what follows from it ("the comparison changes with the origin, so we need several origins to compare methods"), and the numbers stay in *Claims*. *Key Findings* and *Model Limitations* are bullet lists, and *Recommendations* and *Next Steps* are numbered lists.
 - Technical cross-checks (the recovery run on a simulated panel) go in `## Appendix`, and the main text points to them.
+
+## The white paper
+
+`docs/white_paper/v1/` holds the Quarto source of the paper and its PDF. The comments at the top of the `.qmd` say how to render it and how its figures and tables are built. Copy an existing table when you add one, as a pandoc pipe table cannot float and leaves the rest of its page empty.
+
+- The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v1/check_numbers.py`: it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table.
+- Check every page of the render with `uv run python docs/white_paper/v1/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
 
 ## Commands
 

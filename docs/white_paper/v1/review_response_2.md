@@ -1,6 +1,6 @@
 # Plan: response to the second review of the white paper (pull request 9)
 
-Status: revision 2, after one adversarial review of revision 1 (section 6). Section 7 lists the findings of the two reviews of the result. Written on 2026-12-17 after the second review of commit `6054da1` and before any change to the code, the tables or the paper. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
+Status: revision 2, after one adversarial review of revision 1 (section 6). Section 7 lists the findings of the two reviews of the result. Section 8 is the plan of the follow-up, and section 9 the review of that plan. Written on 2026-12-17 after the second review of commit `6054da1` and before any change to the code, the tables or the paper. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
 
 ## 1. The comments
 
@@ -139,3 +139,49 @@ Two adversarial reviews read the new paper before its commit: one next to the th
 9. **Claims without a check.** Changed: the number check has a check for each comparative claim of the text ("mostly positive", "much smaller", "grows as the plan falls", "never falls").
 
 Not taken: the plan says that a paragraph on a table has at most two numbers. The paragraphs on the stockout days and on the panel keep more, because their claims are ranges over the four origins that no single row holds.
+
+## 8. Follow-up
+
+After the second response the author asked for four more things: the prose of the notebook in the voice of the paper, a reply on every review thread, an `AGENTS.md` that holds this voice, and no page of the PDF that is mostly empty. This section is the plan for them. It reverses three items of section 4: the notebook prose, `AGENTS.md` and the replies on the threads. It is committed with the new `AGENTS.md`, before the notebook and the paper change.
+
+**E1. `AGENTS.md` holds the voice.** The *Writing* section is rewritten from D1 and from the findings of section 7, so that the next change follows the voice of this paper. The text to match is now the paper itself, with the three posts as the source of its voice, and the paper wins where a post, a checklist of AI patterns or the `AGENTS.md` of `numpyro_forecast` disagrees with it. The rules on the rhythm, the connectives, the noun phrases, the names of the methods, the stance, the lists and the tables are new. The mechanical rules, the rules on math and the skeleton of the notebook stay. A short new section, *The white paper*, points to the check of the numbers and of the pages.
+
+**E2. The prose of the notebook.** The $95$ markdown cells are rewritten to the rules of the new `AGENTS.md`, with the paper as the text to match. The notebook has about $16{,}000$ words of prose, and $122$ of its $150$ list items have a bold lead. A cell that already follows the rules stays as it is.
+
+These things do not change: the code cells, the cell markers with their tags and their order, the headings, the links, the display formulas and the symbols, the quoted passages, the names in backticks, the wording of the claims C1 to C5, every claim with its direction and the strength of its hedge, and every number. There are two exceptions. A number may leave the prose when the output of the code cell next to it shows it, and the check lists each one. The introduction gets the opening of the paper, from the general problem to the concrete case, which adds sentences and no result.
+
+The work has four steps:
+
+1. A term sheet fixes one name per thing before any cell changes: the network and the refit in prose, `amortized` and `svi` for a row or a legend entry, "realized availability" for the information set (the headings and the outputs use it), "the jump" of 2024-04-27, "$3$ days of context" in prose and $k$ in formulas, "the data is".
+2. One part is rewritten first, *Paired Comparisons* to *The Worse Verdicts*, as the example of the voice in a notebook.
+3. The other parts are cut at cell markers, never inside a cell, and *Results on Cold Series* is cut at its `###` headings. Each rewrite starts from `AGENTS.md`, the term sheet and the example part.
+4. The parts are put together and checked.
+
+The checks are these. The lines outside the markdown cells are equal, the list of cell markers is equal, and every line of a markdown cell starts with `#`. For every markdown cell the digit strings, the formulas, the links and the names in backticks of the old and the new text are compared, and each difference is read against the output of the cell. A cell that lost more than a third of its words is read sentence by sentence. Over the whole notebook we count the exclamation marks and each capped phrase of `AGENTS.md`. The notebook is executed. Two adversarial reviews read the result, as for the paper: one reads the cells of *Results on Cold Series*, *Cost* and *Claims* against their outputs, for a claim or a direction that changed, and one reads the whole notebook in order next to the paper, for the voice.
+
+**E3. No page that is mostly empty.** A pandoc table is a `longtable`, which cannot float: when it does not fit on a page it moves to the next one and leaves the rest empty (up to $54\%$ of a page in the last PDF). Every table becomes a LaTeX `tabular` inside a `#tbl-` div, which Quarto puts into a float, and the figures float too. The number check builds the lines of each `tabular`, as it built the rows before. The check is the largest blank gap of every page of the render: at most a quarter of the text height, except on the last page.
+
+**E4. The review threads.** Each of the $18$ threads of the two reviews gets one reply of one to three sentences, written to the *Writing* rules, and is then resolved. The reply answers every comment of the thread, and a question gets its answer first. It names the section of the paper and the commit that hold the change, as $15$ of the threads no longer point to a line. The replies are posted from the author's account after the last commit is pushed, so each one says that the agent wrote it.
+
+**E5. The number check is committed.** It builds the eight tables of the paper, so it cannot live in the description of a pull request any longer, where it also no longer fits. It becomes `docs/white_paper/v1/check_numbers.py`, with the check of the pages behind `--pages`.
+
+The commits are in this order: this plan with `AGENTS.md`, the number check, the notebook, the paper with its PDF.
+
+Not done: the prose of the `README` keeps its voice.
+
+## 9. Review of the follow-up plan
+
+One adversarial review read the first draft of section 8 and of the new `AGENTS.md`. It rewrote two cells of the notebook by the new rules alone and compared them with the paper. Its findings and what changed:
+
+1. **The rhythm rule rebuilt the stack of connectives.** "About half of the sentences open with a connective" is above the paper, and "vary the connectives" allows six different ones in eight sentences. Changed: at most two per paragraph, each one doing its job, and a cap on six phrases per section.
+2. **Findings were paragraphs in one rule and lists in another.** Changed: the rule says which is which, and what happens to a bold lead that is removed.
+3. **The rules on numbers contradicted each other.** Changed: the prose reads a table and does not recite it, a sentence holds at most two results, and a small count stays a word.
+4. **E2 could not catch a flipped claim and had no guard against drift between the parts.** Changed: the term sheet, the example part, the wider list of what does not change, the wider checks, and two reviews in place of one.
+5. **The pointer to the standard was weak.** Changed: the paper is the text to match, and it wins over a post, a checklist and the upstream `AGENTS.md`.
+6. **The stance rule handed out stock phrases.** Changed: a judgment needs its number first, and a rewrite adds none.
+7. **The table rule could not be followed in the notebook.** Changed: bold and the layout by origin are for the paper and the `README`.
+8. **The draft added twenty bold leads.** Changed: the bullets of *Writing* are plain.
+9. **A method had no name for prose.** Changed: the network and the refit in a sentence, the labels in backticks for a row or a legend entry.
+10. **The white paper section pointed to a script that was not there.** Changed: E5.
+
+Not taken: a separate review of the example part before the other parts start. The two reviews of the result read every part.
