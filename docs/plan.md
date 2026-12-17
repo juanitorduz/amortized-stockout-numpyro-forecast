@@ -4,7 +4,7 @@
 
 **What it fixes.** Section 8 has the metric, the primary endpoint and the bootstrap. Section 10 has the verdict rule and the claims C1 to C5. Section 5 has the two treatments of the dynamics and when one is chosen. Section 3 has the two origins and the two information sets.
 
-**What happened differently.** The notebook lists the deviations (*The history of this study*). The later plan for the response to the review is `docs/review_response.md`.
+**What happened differently.** The notebook lists the deviations (*The Study History*). The later plan for the response to the review is `docs/review_response.md`.
 
 ---
 
