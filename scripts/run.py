@@ -101,6 +101,9 @@ ALL_CONTEXTS = "all"
 FULL_AVAILABILITY = "full availability"
 """The scenario of a counterfactual forecast with an availability of one on every forecast day."""
 
+RECORDED_AVAILABILITY = "recorded availability"
+"""The scenario of the network forecast that reads the availability recorded on the forecast days."""
+
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
 
@@ -1427,7 +1430,10 @@ def stage_counterfactual(cfg: Config) -> None:
     under the plan is the scored one. LightGBM is the model trained on the
     recorded availability (``"realized"``): the one that reads the
     availability of each forecast day. Both are checked against the stored
-    forecasts first. Run in its own process.
+    forecasts first. The network is also forecast under the recorded
+    availability, which is its scored forecast under realized availability: the
+    notebook draws it next to the forecast at full availability. Run in its own
+    process.
     """
     study = load_study(cfg)
     dynamics, k = cfg.dynamics[0], max(cfg.contexts)
@@ -1457,6 +1463,15 @@ def stage_counterfactual(cfg: Config) -> None:
             counterfactual_rows(forecast, scenario, inputs),
             counterfactual_rows(lightgbm_quantiles(model, context, inputs), scenario, inputs),
         ]
+    recorded = to_arrays(ahead["realized"])
+    forecast = quantile_forecast(
+        forecast_from_draws(key, theta, recorded.inputs),
+        recorded.unique_id,
+        recorded.ds,
+        "amortized",
+    )
+    check_scored(cfg, "amortized", forecast, information="realized", dynamics=dynamics, k=k)
+    frames.append(counterfactual_rows(forecast, RECORDED_AVAILABILITY, ahead["realized"]))
     pl.concat(frames).write_parquet(cfg.results / "counterfactual.parquet")
 
 
