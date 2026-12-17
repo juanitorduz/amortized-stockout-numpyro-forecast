@@ -33,46 +33,78 @@ format:
 
 # Introduction
 
-A retailer lists a product in a store that never sold it. Three days later we have three days of sales of this new series. On some of those days the shelf was empty for a few hours, so the product sold less than customers wanted to buy. Even so, we have to forecast the next two weeks, because the next order is due. This is the **cold-start problem** of demand forecasting.
+A retailer forecasts the sales of every product in every store, often every day, because the forecast sets the size of the next order. A forecasting model learns from the history of each **series**, the daily sales of one product in one store, and most series have months of history. A new series has none: a new product, a new store, or a known product in a store that never sold it. This is the **cold-start problem** of demand forecasting.
 
-Three days of sales are not enough to fit a forecasting model to the new series alone. A Bayesian model gives us a way out, because it combines two sources of information. The first one is the **prior**: what we expect from a typical series, which we can learn from the many series with a long history. The second one is the sales of the new series. The result is the **posterior**, from which we draw a forecast together with its uncertainty.
+Stockouts make the problem harder. When the shelf is empty, the store sells less than its customers want to buy, so the sales understate the **demand**. A model that does not know the availability of the product reads an empty shelf as low demand.
 
-This approach has a cost. To compute the posterior we solve an optimization problem, and we solve it again every time new series arrive. We call this a **refit**. In our experiments a refit of a single series takes between $2.3$ and $3.2$ seconds.
+Take a product that a store started to sell three days ago. On some of these days the shelf was empty for a few hours. The next order is due, so we have to forecast the next two weeks from three days of sales, and some of these sales are cut short by a stockout.
+
+Three days of sales are not enough to fit a forecasting model to the new series alone. A Bayesian model gives us a way out, because it combines two sources of information:
+
+- **The prior.** This is what we expect from a typical series before we see its sales. We learn it by inference from the many series with a long history ([*Amortization*](#sec-amortization) gives the details).
+- **The sales of the new series.** Even three days tell us something about the level of its sales.
+
+The result is the **posterior**, the distribution of the unknowns of the model given both sources. We draw the forecast and its uncertainty from it.
+
+A forecast should use the latest sales, so we have to update the posterior every time new days of sales arrive. At the scale of a retailer, with thousands of series, we compute the posterior with stochastic variational inference (SVI), which turns the inference into an optimization problem. Every update solves this problem again for the new series, and we call it a **refit**. In our experiments a refit of a single series takes between $2.3$ and $3.2$ seconds.
 
 In this work we test a faster alternative, **amortized inference**. The idea is to pay the cost of inference once, in advance. We simulate many series from the model, and we train a neural network to return the posterior of a series from its sales. For a new series the network returns the posterior in a fraction of a second, and we do not refit anything.
 
-We test this idea on the [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K) dataset, with the demand model of the [fresh retail stockout example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/fresh_retail_stockout.html) of `numpyro_forecast`. This model separates the demand from the availability of the product, so it does not read an empty shelf as low demand. We take the $1{,}000$ series with the highest sales, and we hide the history of $200$ of them. We treat these $200$ series as new series (@fig-series). We repeat the experiment at four forecast dates, each with its own $200$ series. We compare the network with the refit and with two common alternatives: LightGBM, a model that we train on the known series, and Chronos-2, a pretrained model.
+Our model is a causal forecasting model: it states how the availability acts on the sales, as the demand times a factor that depends on the availability. Under this assumption its posterior also gives **counterfactual forecasts**, which are forecasts of the sales under an availability that we choose. At full availability on every day, such a forecast is a forecast of the demand, the quantity that an order has to cover.
 
-::: {#fig-series layout="[[-19,62,-19]]"}
+We test amortized inference in six steps:
+
+1. **The data.** We use the [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K) dataset, with the daily sales of $50{,}000$ series and an hourly label of the stockouts.
+2. **The model.** We use the demand model of the [fresh retail stockout example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/fresh_retail_stockout.html) of [`numpyro_forecast`](https://github.com/juanitorduz/numpyro_forecast). This model separates the demand from the availability of the product, so it does not read an empty shelf as low demand.
+3. **The panel.** At a forecast date we keep the $1{,}000$ series with the highest sales before that date.^[We use $1{,}000$ series to keep the study simple and fast on a laptop, and we plan to extend it to the whole dataset. The model itself scales: [Forecasting Retail Demand Under Stockouts](https://juanitorduz.github.io/fresh_retail_stockout/) fits the model of the stockout example, with its hierarchy of stores, to all $50{,}000$ series on a GPU, in about $10$ minutes for the whole notebook.]
+4. **The new series.** We draw $200$ series of the panel at random, and we hide their history to treat them as new series. A method sees only the last $k$ days of sales of a new series, which we call its **context**, and forecasts the next $14$ days. The other $800$ series keep their whole history.
+5. **The comparison.** We forecast the new series with the network, with a refit, and with two common alternatives: LightGBM, a model that we train on the series with a long history, and Chronos-2, a pretrained model. We score every forecast against the sales that we hid. We also forecast the new series at full availability with the network, LightGBM and Chronos-2.
+6. **Four forecast dates.** We repeat the experiment at four forecast dates. Each date has its own panel and its own $200$ new series.
+
+@fig-series shows one of the new series at the last forecast date. The context always ends on the day before the forecast date, so a longer context reaches further back. A method never sees the sales of the forecast window or the sales before its context. Its forecast reads the promotions and the calendar of the forecast days, and a planned availability that we describe in [*Methods*](#sec-methods).
+
+::: {#fig-series layout="[[-10,80,-10]]"}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-cold-series >}}
 
-One of the series that we treat as new, at the last forecast date. A method sees the sales of the last $k$ days (the context) and forecasts the next $14$ days (the forecast window).
+One of the new series at the last forecast date. The black line is its daily sales and the blue line its availability (right axis), the share of the day with the product in stock. The orange area is the longest context of $28$ days, and the dashed lines mark where the contexts of $k = 3$, $7$, $14$ and $28$ days start. The green area is the forecast window: the $14$ days that a method forecasts, whose sales it does not see.
 :::
 
-We score every forecast against the sales that we hid. Here are the main findings:
+Here are the main findings:
 
-- **The network can replace the refit.** At the four forecast dates its forecasts are as accurate as those of the refit. For a batch of $200$ new series the network needs about half a second, and the refit needs about $35$ seconds.
-- **The prior matters more than the inference method.** Most of the gain in accuracy comes from the prior that we learn from the known series. With three days of sales, a refit with this prior has a forecast error $17\%$ to $20\%$ lower than a refit with the original priors of the model. A refit can use this prior without any network.
+- **The network can replace the refit.** At the four forecast dates its forecasts are as accurate as those of the refit. For a batch of $200$ new series the network needs about half a second, and the refit needs about $35$ seconds. We still fit the model once per forecast date, to the series with a long history, to learn the prior and to simulate the training data of the network. After that, a new series needs no fit.
+- **The prior matters more than the inference method.** Most of the gain in accuracy comes from the prior that we learn from the series with a long history. With three days of sales, a refit with this prior has a forecast error $17\%$ to $20\%$ lower than a refit with the priors of the stockout example. A refit can use this prior without any network. The prior comes from the one fit per forecast date, so that fit is not optional.
 - **No method wins at every forecast date.** The network is better than LightGBM at two of the four dates, and the comparison is undecided at the other two. It is better than Chronos-2 at three dates, and not at the earliest one.
-- **The forecast intervals are not reliable yet.** They are too wide when a series has three days of sales, and too narrow on the days with a stockout.
+- **The model answers a what-if question that LightGBM and Chronos-2 do not.** At full availability on every forecast day, the forecast of the network never falls, and it rises by a median of $14.4\%$ to $21.9\%$ on the series with a planned availability below $80\%$. On the same series Chronos-2 raises its forecast by a median of $0.3\%$ to $7.4\%$. LightGBM, which reads the same availability, lowers its forecast for $83.5\%$ to $94.0\%$ of all the new series.
+- **The forecast intervals are close to $90\%$ overall, and they miss in two places.** Over all forecast days and context lengths, the $90\%$ interval of the network contains $88.8\%$ to $94.2\%$ of the sales. It is too wide when a series has three days of sales, and too narrow on the days with a stockout, which are $6\%$ to $9\%$ of the forecast days. The scores of the network already count these misses. Its intervals are not yet good enough for a safety stock, which reads the upper end of the interval on exactly the days with a stockout.
 
 This is a proof of concept on panels of $1{,}000$ series, out of the $50{,}000$ series of the dataset. The next step is to run the study on the whole dataset.
 
 # Motivation {#sec-motivation}
 
-The first motivation is the cold start itself. A retailer creates new series all the time: a new product, a new store, or a known product in a store that never sold it. There are two common ways to forecast such a series. We can train one **global model** on all the series that we know, for example [LightGBM](https://lightgbm.readthedocs.io). We can also use a **pretrained model** that needs no training on our data, for example [Chronos-2](https://arxiv.org/abs/2510.15821).
+The first motivation is the cold start itself. A retailer creates new series all the time. There are two common ways to forecast such a series. We can train one **global model** on all the series that we know, for example [LightGBM](https://lightgbm.readthedocs.io). We can also use a **pretrained model** that needs no training on our data, for example [Chronos-2](https://arxiv.org/abs/2510.15821).
 
 Both can read the availability of the product as an input, but they do not separate what customers want (the demand) from what the shelf allows (the availability). The model of the stockout example does. Its forecast at full availability is a forecast of the demand, which is the quantity that an order has to cover. Note that we score forecasts of sales only, because the dataset does not record the demand.
 
 The second motivation is speed. A refit runs an optimization of $60{,}000$ steps for every batch of new series. With amortized inference we train a network in advance, and the inference for a new series is a single pass through that network.
 
-We want to answer five questions, and [*Results*](#sec-results) answers them in this order:
+The third motivation is interpretability. The parameters of the model have a meaning for the business:
+
+- **The cost of a stockout.** The floor and the curvature of the availability factor ([*The Availability Factor*](#sec-factor)) say how much of the demand a store loses at a given availability.
+- **The effect of a promotion.** The effects of the discount and of the promotion say how much each one adds to the demand.
+- **Prices.** A model with the price as an input would give the price elasticity of a series in the same way.
+
+The population prior gives these parameters for a typical series, and the posterior of a new series updates them as its sales arrive. On simulated series with up to $28$ days of sales, the posterior of the effects of the discount and of the promotion is about as wide as the population prior. For a new series these two effects are therefore those of a typical series.
+
+Because the model states how the availability acts on the sales, it also answers what-if questions, such as the sales of a series with the shelf full on every day. LightGBM and Chronos-2 can take a different availability as an input too, but nothing in them says how the availability acts on the sales. [*Counterfactuals*](#sec-counterfactuals) compares the three.
+
+We want to answer six questions, and [*Results*](#sec-results) answers them in this order:
 
 1. **Accuracy.** Are the forecasts of the network as accurate as those of the refit?
-2. **Prior.** How much does the prior that we learn from the known series help?
+2. **Prior.** How much does the prior that we learn from the series with a long history help?
 3. **Benchmarks.** How does the network compare with LightGBM and Chronos-2?
 4. **Uncertainty.** Can we trust the forecast intervals?
-5. **Cost.** How much time do we save?
+5. **Counterfactuals.** What does each method forecast when we set the availability to $1$?
+6. **Cost.** How much time do we save?
 
 # Methods {#sec-methods}
 
@@ -103,7 +135,7 @@ We compare these methods:
 
 - **`amortized`.** This is the network, with the prior that we learn from the warm series. [*Amortization*](#sec-amortization) describes this population prior.
 - **`svi`.** This is the refit with the same prior. The only difference to `amortized` is the inference method.
-- **`svi (base prior)`.** This is the refit with the priors of the stockout example, which we call the **base prior**. Only its prior of the scale of a series comes from the warm series.
+- **`svi (base prior)`.** This is the refit with the priors of the stockout example, which we call the **base prior**. These priors are set by hand in the stockout example. Only the prior of the scale of a series comes from the warm series.
 - **LightGBM.** These are global models that we train on the warm series, one for each forecast day and quantile, with the default settings of the library.
 - **Chronos-2.** This is a pretrained model that we use without any training. It reads the availability and the four inputs of [*Model Specification*](#sec-model) as **covariates**. It also reads the warm series, and we call this **cross-learning**. We run two versions. They differ in what the warm series get for the forecast days: the inputs of those days (**inputs ahead**) or the inputs of their last day (**last inputs repeated**).
 
@@ -176,7 +208,7 @@ We read the formula term by term:
 
 @fig-factor shows the factor for two choices of the floor and the curvature. The first one is the median of the base prior. The second one is the median of the prior that we learn from the warm series of origin $76$, the population prior of [*Amortization*](#sec-amortization).
 
-::: {#fig-factor layout="[[-35,30,-35]]" fig-pos="t"}
+::: {#fig-factor layout="[[-20,60,-20]]" fig-pos="t"}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-availability-factor >}}
 
 The availability factor at the median of the base prior and of the population prior of origin $76$.
@@ -197,6 +229,8 @@ We want the posterior of $u_s$ without an optimization. Amortization moves the w
 
 The network has two parts. A recurrent network reads the context day by day and summarizes it. A normalizing flow turns this summary into draws of the $20$ unknowns, with the level and the slope on the last day of the context.
 
+Note that the population prior is not set by hand. It is the result of inference on the warm series, and it becomes the prior of a new series. This is a step of **empirical Bayes**, in which the data of other series set the prior of a new one.
+
 We make one exception in the second step. The three parameters of the dynamics of the level keep the base prior, because the SVI fit does not recover them. On a panel that we simulated from the base prior, the same fit returned $0.18$ to $0.31$ times the true value of $\tau_s$.
 
 Before we use the network on real series, we check it on simulated series, where we know the truth. The $90\%$ posterior interval of the network contains the true level of the demand in $88.6\%$ to $91.2\%$ of the series, which is what we expect from a calibrated posterior.
@@ -205,7 +239,7 @@ The second check asks whether the real contexts look like the simulated ones, an
 
 # Results {#sec-results}
 
-We now answer the five questions of [*Motivation*](#sec-motivation) in the same order. Recall that the score is the CRPS in units sold, and that lower is better. The results are for the $200$ cold series of each origin under planned availability, unless we say otherwise. @fig-scores shows the score against the days of context, with one plot per origin.
+We now answer the six questions of [*Motivation*](#sec-motivation) in the same order. Recall that the score is the CRPS in units sold, and that lower is better. The results are for the $200$ cold series of each origin under planned availability, unless we say otherwise. @fig-scores shows the score against the days of context, with one plot per origin.
 
 ::: {#fig-scores layout="[[-10,80,-10]]"}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-scores >}}
@@ -252,12 +286,44 @@ The verdict against LightGBM and Chronos-2 changes with the origin, so a compari
 
 ## Uncertainty
 
-A forecast interval is useful only when it contains the sales as often as it says. We split the $14$ forecast days into three parts. A case passes when the $90\%$ interval of the network contains between $85\%$ and $95\%$ of the sales in each part. We check this for each origin and each context length, which gives $4 \times 4 = 16$ cases. The intervals pass in $5$ of the $16$ cases, and two failures stand out:
+A forecast interval is useful only when it contains the sales as often as it says. Over all forecast days and the four context lengths, the $90\%$ interval of the network contains $88.8\%$ to $94.2\%$ of the sales at the four origins. Its nominal level is $91.0\%$ to $91.5\%$, a little above $90\%$, because an interval that starts at zero cannot miss from below. The interval of Chronos-2 (last inputs repeated) is about as close, with $89.8\%$ to $93.1\%$. That of LightGBM is too narrow, with $66.9\%$ to $81.7\%$. Overall, the interval of the network is off its nominal level by at most $3.2$ points.
 
-- **They are too wide with a short context.** With $3$ days of context the interval contains $96\%$ to $99\%$ of the sales at origins $48$ and $62$. An interval that starts at zero cannot miss from below, which explains a part of this excess and not all of it.
-- **They are too narrow on the days with a stockout.** With $28$ days of context the interval contains only $25\%$ to $57\%$ of the sales on the days with an availability below one half. The planned availability is one number per series, so no method knows on which days the shelf will be empty.
+An overall number can hide errors of opposite sign. We therefore split the $14$ forecast days into three parts. A case passes when the $90\%$ interval of the network contains between $85\%$ and $95\%$ of the sales in each part. We check this for each origin and each context length, which gives $4 \times 4 = 16$ cases. The intervals pass in $5$ of the $16$ cases, and two failures stand out:
 
-We therefore do not recommend these intervals yet for decisions that depend on them, such as a safety stock.
+- **They are too wide with a short context.** With $3$ days of context the interval contains $96\%$ to $99\%$ of the sales at origins $48$ and $62$. The intervals that start at zero explain a part of this excess and not all of it.
+- **They are too narrow on the days with a stockout.** With $28$ days of context the interval contains only $25\%$ to $57\%$ of the sales on the days with an availability below one half. These days are $6\%$ to $9\%$ of the forecast days. The planned availability is one number per series, so no method knows on which days the shelf will be empty.
+
+When the network reads the recorded availability of the forecast days in place of the plan, its interval contains $93.4\%$ to $97.9\%$ of the sales. It is $5.0$ to $6.8$ points above its nominal level at origins $48$, $62$ and $76$, and $2.2$ points at origin $34$.
+
+Is the forecast good enough with these intervals? The CRPS scores the whole forecast distribution, so it already counts these misses. With them the network is not worse than the refit at any origin, and it is better than LightGBM at two origins and than Chronos-2 at three (@tbl-verdicts). A safety stock, however, reads the upper end of the interval, and that end is too low on the days with a stockout. We do not recommend these intervals yet for it.
+
+## Counterfactuals {#sec-counterfactuals}
+
+To answer the fifth question we forecast the cold series with $28$ days of context in two scenarios. They differ only in the availability of the forecast days: the plan in the first, and an availability of $1$ on every day in the second. The second scenario is a counterfactual, a forecast of what the series would sell with the shelf full. Each method serves both scenarios with one model:
+
+- **The network.** Only the availability factor $f_{t,s}$ changes. At full availability it is $1$.
+- **LightGBM.** We use the model trained on the recorded availability, because it is the one that reads the availability of each forecast day. The LightGBM of the scores is trained on the plan, and it reads the mean availability of the week before a day instead.
+- **Chronos-2.** We use the version with covariates and cross-learning that repeats the last inputs of the warm series, and we set the availability of every cold series to $1$.
+
+The dataset does not record the demand, so we cannot score a counterfactual. One check needs no demand: if the stock limits the sales, more stock cannot lower them. We call the **lift** of a series the relative change of its expected sales over the $14$ days, from the plan to full availability. We take the expected sales of a day as the mean of the $19$ quantiles of its forecast. @fig-counterfactual shows one series and the lift of every cold series.
+
+::: {#fig-counterfactual layout="[[-5,90,-5]]"}
+{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-counterfactual >}}
+
+The top row shows one cold series of origin $76$ with a planned availability of $79\%$. Its sales are black. The lines are the mean forecast of each method under the plan (dashed) and at full availability (solid), and the bands are the $90\%$ intervals (lighter under the plan). The bottom row shows the lift of each cold series of the four origins against its planned availability.
+:::
+
+The three methods give three different answers:
+
+- **The network.** The lift is never negative, and it grows as the plan falls, which is the shape of the availability factor. Its median is $3.0\%$ to $7.8\%$ at the four origins, and $14.4\%$ to $21.9\%$ for the series with a plan below $80\%$.
+- **LightGBM.** The lift is negative for $83.5\%$ to $94.0\%$ of the series. Its median is $-2.1\%$ to $-7.2\%$, and $-5.5\%$ to $-12.9\%$ for a plan below $80\%$.
+- **Chronos-2.** The median lift is $0.4\%$ to $1.3\%$, and $0.3\%$ to $7.4\%$ for a plan below $80\%$. The lift is negative for $14.5\%$ to $31.5\%$ of the series. The series whose plan is already $1$ get a lift between $-5.1\%$ and $1.5\%$, which can only come from the other cold series that Chronos-2 reads with them.
+
+The sign of LightGBM is consistent with the way the recorded availability arises. A product sells out on a day of high demand, so in the training data a partial availability can come with high sales. If LightGBM learns this association, an availability of $1$ lowers its forecast. No output of the study tests this reading.
+
+Chronos-2 responds much less than the network: for a plan below $80\%$ its median lift is $0.3\%$ at origin $48$ and $7.4\%$ at origin $76$, against $14.4\%$ and $21.9\%$ for the network. When Chronos-2 reads the recorded availability of the forecast days, its score on the days below half availability falls by $1.0\%$ to $4.0\%$, against $31.5\%$ to $75.8\%$ for the network and LightGBM.
+
+The model states how the availability acts on the sales, so its answer to a what-if question has the right sign by construction, and its parameters say how large the effect is (@fig-factor). LightGBM forecasts the sales of the days with a stockout well when it reads their recorded availability, but it does not know how the availability acts on the sales. The answer of the model still rests on its assumptions: the shape of the factor, and a recorded availability that does not depend on the demand of the day.
 
 ## Cost
 
@@ -275,10 +341,11 @@ This study is a proof of concept on panels of $1{,}000$ series of one dataset. H
 - **A network in place of the refit.** A network that we train on simulations of the model gives forecasts as accurate as those of the SVI refit, in a fraction of the time.
 - **The value of the prior.** What the warm series say about a new one matters more than the inference method. A team that already refits new series can use the population prior without a network.
 - **A prior from a short window.** When the sales shift shortly before the origin, the prior that we learn from the warm series can make the forecast worse.
-- **Calibration on simulations.** The posterior of the network is calibrated on simulated series, and its forecast intervals are still not reliable on real ones.
+- **Calibration on simulations.** The posterior of the network is calibrated on simulated series. On real series its intervals are close to $90\%$ overall, and they miss with a short context and on the days with a stockout.
 - **More than one origin.** The comparison with LightGBM and Chronos-2 changes with the origin, so we need several origins to compare methods.
+- **What-if questions.** A model that states how the availability acts on the sales answers a what-if question with the right sign, and its parameters say how large the effect is. A pooled model that learns how the availability and the sales moved together can answer it with the wrong sign.
 
-The study also has limits. The cold series are best sellers that we see through a short window, not product launches, and their products also appear among the warm series. None of the four origins is an untouched test set, because we chose the design while we looked at the results of origins $62$ and $76$. We did not tune LightGBM, and we use Chronos-2 without any training.
+The study also has limits. The cold series are best sellers that we see through a short window, not product launches, and their products also appear among the warm series. None of the four origins is an untouched test set, because we chose the design while we looked at the results of origins $62$ and $76$. We did not tune LightGBM, and we use Chronos-2 without any training. Finally, we cannot score the counterfactual forecasts, because the dataset does not record the demand.
 
 We plan these next steps:
 
@@ -286,5 +353,6 @@ We plan these next steps:
 2. **One network for several origins.** We want to train a network on contexts that end on different days.
 3. **A simulator closer to the data.** We want simulated sales that are never negative, and stockouts that depend on the demand.
 4. **Harder tests.** We want to hold out whole products, and to tune LightGBM at every origin.
+5. **Prices.** We want to add the price as an input of the model, so that the posterior of a new series also gives its price elasticity.
 
-We read every number from commit `35946d7` of the [repository](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast). Its [notebook](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/notebooks/amortized_cold_start.ipynb) reports every method and every comparison.
+We read every number from commit `35946d7` of the [repository](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast), and the counterfactual forecasts from commit `9e1bec1`. The [notebook](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/notebooks/amortized_cold_start.ipynb) of the repository reports every method and every comparison.

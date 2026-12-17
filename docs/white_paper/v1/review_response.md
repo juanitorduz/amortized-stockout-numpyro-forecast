@@ -1,6 +1,6 @@
 # Plan: response to the first review of the white paper (pull request 9)
 
-Status: revision 2, after one adversarial review of revision 1 (section 5). Written on 2026-12-17 after the review "Initial comments" of commit `3a35610` and before any change to the code or the tables. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
+Status: revision 2, after one adversarial review of revision 1 (section 5). Section 6 lists the findings of the review of the text. Written on 2026-12-17 after the review "Initial comments" of commit `3a35610` and before any change to the code or the tables. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
 
 ## 1. The comments
 
@@ -78,5 +78,21 @@ One adversarial review read revision 1 against the code and the tables. All the 
 7. **The example series.** Changed: the rule is fixed in D1 before the runs.
 8. **The statistic of the lift.** The median does not follow the factor. Changed: the tables store the mean of the $19$ quantiles.
 9. **The color of the sales.** Changed: black in every figure (D3).
+
+## 6. Review of the text
+
+One adversarial review read the new text of the paper, the notebook and the `README` against the tables, before the commits of steps 4 to 6. Its findings and what changed:
+
+1. **The sign of a lift of Chronos-2.** The text gave "a lift of up to $5.1\%$" for the series with a plan of $1$, from an absolute value. The lift runs from $-5.1\%$ to $1.5\%$. Changed: the text gives both ends.
+2. **Chronos-2 at origin $76$.** "Chronos-2 barely moves" does not hold at every origin. For a plan below $80\%$ its median lift is $2.7\%$, $0.3\%$, $2.2\%$ and $7.4\%$ at the four origins. Changed: the text gives this range next to that of the network.
+3. **The cause of the sign of LightGBM.** The text stated as a fact that LightGBM learns the association between a partial availability and high sales. No output tests it. Changed: the text says so.
+4. **The base prior.** "Set by hand, before any data" is wrong: the stockout example reads the prior of the floor from the data. Changed: "set by hand in the stockout example".
+5. **The offset under realized availability.** "Too wide" does not hold at origin $34$, where the interval is $2.2$ points above its nominal level. Changed: the text gives the offset per origin.
+6. **The answer to R14.** "Useful as they are" did not follow from the comparison with the refit, which has the same model. Changed: the text gives the verdicts against the refit, LightGBM and Chronos-2.
+7. **Interpretability.** The posterior of a new series barely narrows the effects of the discount and of the promotion: on simulated series its contraction is at most $0.12$. Changed: *Motivation* says that these two effects are those of a typical series.
+8. **The footnote on the whole dataset.** The linked post fits the model with its hierarchy of stores, not the model of this study. Changed.
+9. **Smaller points.** Changed: the LightGBM model of the counterfactual is told apart from the one of the scores, the caption of the counterfactual figure names its bands, and four sentences that staged a contrast or repeated a stock phrase are cut.
+
+The number check of pull request 9 has a check for each new number.
 
 **What was seen before this revision.** The read-only checks of D1 computed the lift of the network at origins $34$ and $76$ and the lift of LightGBM at origin $62$. The rule for the example series and the sign check were fixed after them, and no choice of D1 depends on a number from origin $34$ or $76$.
