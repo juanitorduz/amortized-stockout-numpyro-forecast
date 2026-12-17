@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -894,37 +895,35 @@ def latex(text: str) -> str:
 
 def build(
     name: str,
-    rows: list[tuple[str, list[str] | None]],
+    rows: Sequence[tuple[str, list[str] | None]],
     *,
-    width: float = 0.40,
     align: str = "r",
     corner: str = "",
 ) -> None:
-    """Build a table of the paper as the lines of a LaTeX tabular, which Quarto puts into a float."""
-    columns = (
-        ">{\\raggedright\\arraybackslash}p{"
-        + f"{width:.2f}"
-        + "\\linewidth}"
-        + align * len(ORIGINS)
-    )
+    """Build a table of the paper as the lines of a LaTeX tabular, which Quarto puts into a float.
+
+    The table has its natural width. The rows of a block are indented under its title.
+    """
+    indent = "\\quad " if any(cells is None for _, cells in rows) else ""
+    width = len(ORIGINS) + 1
     lines = [
-        "\\begin{tabular*}{\\linewidth}{@{\\extracolsep{\\fill}}" + columns + "@{}}",
+        # The cells with a verdict are wide, so their columns stand closer.
+        "\\setlength{\\tabcolsep}{" + ("5pt" if align == "l" else "9pt") + "}",
+        "\\begin{tabular}{@{}l" + align * len(ORIGINS) + "@{}}",
         "\\toprule",
-        latex(corner) + " & " + " & ".join(f"origin ${o}$" for o in ORIGINS) + " \\\\",
+        f" & \\multicolumn{{{len(ORIGINS)}}}{{c}}{{Origin}} \\\\",
+        f"\\cmidrule(l){{2-{width}}}",
+        latex(corner) + " & " + " & ".join(f"${o}$" for o in ORIGINS) + " \\\\",
         "\\midrule",
     ]
     for label, cells in rows:
         if cells is None:
-            lines.append(
-                "\\multicolumn{"
-                + str(len(ORIGINS) + 1)
-                + "}{@{}l}{\\textit{"
-                + latex(label)
-                + "}} \\\\"
-            )
+            if lines[-1] != "\\midrule":
+                lines.append("\\addlinespace")
+            lines.append(f"\\multicolumn{{{width}}}{{@{{}}l}}{{\\textit{{{latex(label)}}}}} \\\\")
         else:
-            lines.append(latex(label) + " & " + " & ".join(cells) + " \\\\")
-    TABLES[name] = [*lines, "\\bottomrule", "\\end{tabular*}"]
+            lines.append(indent + latex(label) + " & " + " & ".join(cells) + " \\\\")
+    TABLES[name] = [*lines, "\\bottomrule", "\\end{tabular}"]
 
 
 def block(title: str) -> tuple[str, None]:
@@ -998,7 +997,6 @@ build(
             [number(panel[o]["scale_quantiles"]["median"], 1) for o in ORIGINS],
         ),
     ],
-    width=0.46,
 )
 
 
@@ -1027,16 +1025,8 @@ for i, o in enumerate(ORIGINS):
         all(abs(stored[m] - mean_score[m][i]) < 1e-12 for m in METHODS),
         True,
     )
-build(
-    "tbl-scores",
-    [
-        block("Mean over the four context lengths"),
-        *score_rows(mean_score, 3),
-        block("With $3$ days of context"),
-        *score_rows(short_score, 3),
-    ],
-    width=0.40,
-)
+build("tbl-scores", score_rows(mean_score, 3))
+build("tbl-scores-short", score_rows(short_score, 3))
 build(
     "tbl-verdicts",
     [
@@ -1046,7 +1036,6 @@ build(
         (NAMES[AHEAD], verdict_cells("amortized", AHEAD, "all")),
         (NAMES[REPEATED], verdict_cells("amortized", REPEATED, "all")),
     ],
-    width=0.25,
     align="l",
     corner="`amortized` against",
 )
@@ -1057,7 +1046,6 @@ build(
         for k in CONTEXTS
     ]
     + [("Mean over the four context lengths", verdict_cells("svi", "svi (base prior)", "all"))],
-    width=0.25,
     align="l",
     corner="`svi` against `svi (base prior)`",
 )
@@ -1121,30 +1109,34 @@ check("context lengths that pass, as in the check above", sum(sum(v) for v in pa
 build(
     "tbl-coverage",
     [
-        block("All forecast days and context lengths"),
-        *[
-            (
-                NAMES[m],
-                [
-                    f"{number(share(cells), 1, r'\%')} ({number(offsets[m][i], 1, bold=closest[i] == m, sign=True)})"
-                    for i, cells in enumerate(planned[m])
-                ],
-            )
-            for m in METHODS
-        ],
-        block("The network in detail"),
-        *[
-            (
-                f"${k}$ days of context",
-                [
-                    f"{number(share(cells.filter(pl.col('k') == k)), 1, r'\%')} ({'pass' if passes[k][i] else 'fail'})"
-                    for i, cells in enumerate(network)
-                ],
-            )
-            for k in CONTEXTS
-        ],
         (
-            "$28$ days of context, days below half availability",
+            NAMES[m],
+            [
+                f"{number(share(cells), 1, r'\%')} ({number(offsets[m][i], 1, bold=closest[i] == m, sign=True)})"
+                for i, cells in enumerate(planned[m])
+            ],
+        )
+        for m in METHODS
+    ],
+)
+build(
+    "tbl-coverage-context",
+    [
+        (
+            f"${k}$ days of context",
+            [
+                number(share(cells.filter(pl.col("k") == k)), 1, r"\%", bold=passes[k][i])
+                for i, cells in enumerate(network)
+            ],
+        )
+        for k in CONTEXTS
+    ],
+)
+build(
+    "tbl-coverage-detail",
+    [
+        (
+            "Days below half availability, $28$ days of context",
             [
                 number(
                     share(cells.filter(pl.col("k") == 28, pl.col("stratum") == "below half")),
@@ -1155,15 +1147,14 @@ build(
             ],
         ),
         (
-            "All days and context lengths, recorded availability",
+            "All days, recorded availability",
             [number(share(tails(o, "realized", "amortized")), 1, r"\%") for o in ORIGINS],
         ),
         (
-            "Sales above the interval, all days and context lengths",
+            "Sales above the interval, all days",
             [number(above(cells), 1, r"\%") for cells in network],
         ),
     ],
-    width=0.46,
 )
 check("sales above the interval (%)", span([above(cells) for cells in network], 1), (1.0, 8.7))
 check(
@@ -1216,23 +1207,38 @@ negative = {
     m: [100 * v for v in per_origin(m, (pl.col("lift") < 0).mean())] for m in COUNTERFACTUAL
 }
 fewest = lowest(negative)
-rows = []
-for m, label in COUNTERFACTUAL.items():
-    rows += [
-        (
-            f"{label}, median lift",
-            [number(v, 1, r"\%", sign=True) for v in per_origin(m, pl.col("lift").median())],
-        ),
-        (
-            f"{label}, median lift with a plan below $80\\%$",
-            [number(v, 1, r"\%", sign=True) for v in per_origin(m, low)],
-        ),
-        (
-            f"{label}, series with a negative lift",
-            [number(v, 1, r"\%", bold=fewest[i] == m) for i, v in enumerate(negative[m])],
-        ),
-    ]
-build("tbl-lift", rows, width=0.50)
+build(
+    "tbl-lift",
+    [
+        block("Series with a negative lift"),
+        *[
+            (label, [number(v, 1, r"\%", bold=fewest[i] == m) for i, v in enumerate(negative[m])])
+            for m, label in COUNTERFACTUAL.items()
+        ],
+        block("Median lift of the series with a plan below $80\\%$"),
+        *[
+            (label, [number(v, 1, r"\%", sign=True) for v in per_origin(m, low)])
+            for m, label in COUNTERFACTUAL.items()
+        ],
+    ],
+)
+build(
+    "tbl-lift-all",
+    [
+        (label, [number(v, 1, r"\%", sign=True) for v in per_origin(m, pl.col("lift").median())])
+        for m, label in COUNTERFACTUAL.items()
+    ],
+)
+check(
+    "series with a negative lift: none for the network, some for the two benchmarks at every origin",
+    (max(negative["amortized"]), min(negative["LightGBM"]) > 0, min(negative[REPEATED]) > 0),
+    (0.0, True, True),
+)
+check(
+    "LightGBM at origin 62, where its score is the lowest: series with a negative lift (%)",
+    round(negative["LightGBM"][ORIGINS.index(62)], 1),
+    94.0,
+)
 check(
     "Chronos-2: smallest share of positive lifts (%)",
     round(min(100 * v for v in per_origin(REPEATED, (pl.col("lift") > 0).mean())), 1),
@@ -1306,26 +1312,12 @@ for m in ("amortized", "LightGBM", REPEATED):
         [round(-v, 9) for v in change[m]],
         [round(below_half_change(o, m), 9) for o in ORIGINS],
     )
-best_recorded = lowest(recorded)
 build(
     "tbl-stockout",
-    [
-        block("Planned availability"),
-        *score_rows(under_plan, 2),
-        block("Recorded availability"),
-        *[
-            (
-                NAMES[m],
-                [
-                    f"{number(v, 2, bold=best_recorded[i] == m)} ({number(change[m][i], 0, r'\%', sign=True)})"
-                    for i, v in enumerate(recorded[m])
-                ],
-            )
-            for m in METHODS
-        ],
-    ],
-    width=0.40,
+    [(NAMES[m], [number(v, 0, r"\%", sign=True) for v in change[m]]) for m in METHODS],
 )
+build("tbl-stockout-planned", score_rows(under_plan, 2))
+build("tbl-stockout-recorded", score_rows(recorded, 2))
 model_and_lightgbm = [
     -v for m in ("amortized", "svi", "svi (base prior)", "LightGBM") for v in change[m]
 ]
@@ -1370,7 +1362,6 @@ build(
         ("Break-even, new series one at a time", [number(v, 0) for v in single]),
         ("Break-even, new series in batches of $200$", [number(round(v, -2), 0) for v in batch]),
     ],
-    width=0.54,
 )
 
 # The demand figure and the claims of the text on the tables
@@ -1480,5 +1471,5 @@ else:
             [],
         )
     check("tables of the paper", sorted(re.findall(r"\{#(tbl-[a-z-]+)", paper)), sorted(TABLES))
-    check("tabulars of the paper", paper.count("\\begin{tabular*}"), len(TABLES))
+    check("tabulars of the paper", paper.count("\\begin{tabular}"), len(TABLES))
 print(f"{CHECKS} checks passed")
