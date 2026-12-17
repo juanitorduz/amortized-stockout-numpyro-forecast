@@ -51,7 +51,7 @@ The verdicts compare amortized with another method on the same cold series, with
 
 This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later: `counterfactual` last ran at commit `8edf5da`, and `counterfactual_chronos` at commit `9e1bec1`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the plan of the response to its review are in `docs/`.
+The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later: `counterfactual` last ran at commit `8edf5da`, and `counterfactual_chronos` at commit `9e1bec1`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the white paper are in `docs/`.
 
 ## Reproduce
 
@@ -85,7 +85,7 @@ LightGBM and torch must not be loaded in one process on macOS: they ship two Ope
 | `scripts/run.py` | the stages of the study, their configuration and the run log |
 | `tests/` | one test file per module, and the pipeline tests |
 | `results/` | the tables of the four origins, and of the first run under `first_run/` |
-| `docs/` | the plan of the study and the plan of the response to its review |
+| `docs/` | the plan of the study and the white paper |
 
 The package composes libraries and adds little of its own: `numpyro_forecast` and NumPyro for the model, the fit, the simulation and the forecasts, BayesFlow for the network, the Nixtla libraries and Chronos-2 for the benchmarks, `utilsforecast` for the pinball loss, SciPy for the bootstrap. `AGENTS.md` holds the conventions.
 
