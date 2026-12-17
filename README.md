@@ -71,6 +71,28 @@ Every stage records the last commit that changed the code and its configuration.
 
 LightGBM and torch must not be loaded in one process on macOS: they ship two OpenMP runtimes and crash each other. This is why `lightgbm` and `chronos` are separate stages.
 
+### The full panel on a GPU
+
+`scripts/run.py` takes `--panel`. Its default, `top_1k`, is the study above. The full panel, `--panel full`, keeps every series that sold before the origin, up to 50,000, and 10,000 of them are cold. `make run` runs the stages of one origin of the full panel in one [Modal](https://modal.com) container with a GPU.
+
+```bash
+uv run modal setup                  # once: log in to Modal
+make run ORIGIN=62 STAGES=panel     # the first run: build the image, run the preflight, count the series
+make run PANEL=top_1k ORIGIN=62     # a rehearsal of all twelve stages at the 1K size
+git restore results/origin_62 && git clean -fd results/origin_62
+make run ORIGIN=62                  # every stage of origin 62 of the full panel
+```
+
+- **Setup.** Run `uv run modal setup` once. The Modal workspace needs an image builder version after 2024.10.
+- **First run.** The first run on the full panel is `make run ORIGIN=62 STAGES=panel`. It builds the image, runs the preflight and counts the series.
+- **Rehearsal.** A rehearsal of all twelve stages at the 1K size comes before the first 50K run: `make run PANEL=top_1k ORIGIN=62`. Then run `git restore results/origin_62 && git clean -fd results/origin_62`, because the download replaces the committed 1K tables.
+- **Hardware.** `make run ORIGIN=<n>` runs one origin on one B200 GPU with 64 CPUs and 1 TiB of memory, for at most 24 hours. A preflight stops the run before the first stage unless JAX and torch both see the GPU.
+- **Stages.** These stages run on the GPU: `warm`, `recovery`, `train`, `checks`, `amortized`, `refit` and `timing` with JAX, and `chronos` with torch. These stages run on the CPUs: `panel`, `nixtla`, `lightgbm` and `score`.
+- **Resume.** `STAGES="refit score"` runs the named stages. It resumes a run that stopped without a code change, for example after a timeout or a lost container. After a code fix, `score` refuses the earlier stages, so every stage of the origin runs again, with `FORCE=1` at origins 34, 48 and 76. After a preemption Modal restarts the container, and the stages that finished are skipped.
+- **Tables.** The tables land in `results/full/origin_<n>/`, with the run log `runs.jsonl`. The large artifacts of `outputs/` stay on the Modal Volume `amortized-stockout-study`.
+- **Lost client.** The run goes on in Modal when the local client stops, but the tables are then not downloaded. Fetch them with `mkdir -p results/full && uv run modal volume get --force amortized-stockout-study results/full/origin_<n> results/full/`.
+- **GPU memory.** GPU memory has not been tuned. A stage that runs out of memory is fixed, and the origin runs again as above.
+
 ## Layout
 
 | Path | Content |
@@ -82,6 +104,9 @@ LightGBM and torch must not be loaded in one process on macOS: they ship two Ope
 | `src/benchmarks.py` | statsforecast, mlforecast with LightGBM, Chronos-2 and the no-history reference, as quantile forecasts |
 | `src/evaluation.py` | quantiles from draws, the score, coverage, PIT and the paired bootstrap |
 | `scripts/run.py` | the stages of the study, their configuration and the run log |
+| `scripts/modal_run.py` | the Modal launcher: the stages of one origin on a GPU, the preflight and the download of the tables |
+| `scripts/names.py` | the names and settings of the launcher, as named tuples: the Modal app and Volume, the container |
+| `scripts/paths.py` | the root of the project, found with `pyprojroot` |
 | `tests/` | one test file per module, and the pipeline tests |
 | `results/` | the tables of the four origins, and of the first run under `first_run/` |
 | `docs/` | the plan of the study and the plan of the response to its review |

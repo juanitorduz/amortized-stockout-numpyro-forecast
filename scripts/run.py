@@ -1,14 +1,16 @@
 """Run one stage of the cold-start study for one forecast origin.
 
 ```bash
-uv run python scripts/run.py <stage> --origin 62
+uv run python scripts/run.py <stage> --origin 62 [--panel full]
 ```
 
 The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
 ``amortized``, ``refit``, ``timing``, ``nixtla``, ``lightgbm``, ``chronos``,
 ``score``.
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
-notebook loads go to ``results/origin_<n>/``.
+notebook loads go to ``results/origin_<n>/``. With ``--panel full``, the panel
+of at most 50,000 series, they go to ``outputs/full/origin_<n>/`` and
+``results/full/origin_<n>/``.
 
 The study has four origins (`CONFIGS`). Design choices are made at the
 development origin (day 62). ``lightgbm`` and ``chronos`` must run in separate
@@ -17,9 +19,10 @@ other.
 
 Every stage records the commit and the configuration it ran with. ``score``
 refuses to write the tables if a record is missing or if the stages disagree.
-Every stage run also adds a line to ``results/origin_<n>/runs.jsonl``, which is
-committed. At an origin other than the development origin, a stage that is
-already in that log runs again only with ``--force``, and the log says so.
+Every stage run also adds a line to ``results/origin_<n>/runs.jsonl``, or to
+``results/full/origin_<n>/runs.jsonl`` for the full panel, which is committed.
+At an origin other than the development origin, a stage that is already in
+that log runs again only with ``--force``, and the log says so.
 """
 
 import os
@@ -29,14 +32,14 @@ os.environ.setdefault("KERAS_BACKEND", "jax")
 import argparse
 import json
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial, reduce
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
 from time import perf_counter
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import bayesflow as bf
 import jax.numpy as jnp
@@ -97,8 +100,13 @@ BASE_PRIOR = "base prior"
 ALL_CONTEXTS = "all"
 """Value of the ``k`` column of a comparison pooled over the context lengths."""
 
-JAX_WORKERS = 3
-"""Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
+JAX_WORKERS = 1 if os.environ.get("JAX_PLATFORMS", "").startswith("cuda") else 3
+"""Parallel JAX processes.
+
+On the CPU one JAX program uses about four of the fourteen cores. One GPU holds
+one JAX process. The platform is read from ``JAX_PLATFORMS``, and not from JAX,
+so that importing this module starts no JAX backend.
+"""
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 """Root of the repository, where git is asked for the commit of the code."""
@@ -112,6 +120,14 @@ STAGE_FORECASTS = {
 }
 """The forecast file, without its suffix, that each forecasting stage writes."""
 
+Panel = Literal["top_1k", "full"]
+
+PANELS: dict[Panel, dict[str, int]] = {
+    "top_1k": {},
+    "full": {"n_series": 50_000, "n_cold": 10_000, "check_simulations": 100_000},
+}
+"""The sizes that each panel overrides. ``top_1k`` takes the defaults of `Config`."""
+
 
 @dataclass(frozen=True)
 class Config:
@@ -120,6 +136,7 @@ class Config:
     origin: int
     dynamics: tuple[Dynamics, ...]
     development: bool = False
+    panel: Panel = "top_1k"
     network_seeds: int = 5
     svi_seeds: int = 3
     split_seed: int = 20_261_110
@@ -142,14 +159,24 @@ class Config:
     bootstrap_resamples: int = 10_000
 
     @property
+    def folder(self) -> Path:
+        """The folder of this origin under ``outputs/`` and ``results/``.
+
+        ``top_1k`` keeps ``origin_<n>``, the layout of the committed tables.
+        Another panel adds its name: ``<panel>/origin_<n>``.
+        """
+        origin = Path(f"origin_{self.origin}")
+        return origin if self.panel == "top_1k" else self.panel / origin
+
+    @property
     def outputs(self) -> Path:
         """Directory of the large artifacts of this origin."""
-        return Path("outputs") / f"origin_{self.origin}"
+        return Path("outputs") / self.folder
 
     @property
     def results(self) -> Path:
         """Directory of the tables the notebook loads."""
-        return Path("results") / f"origin_{self.origin}"
+        return Path("results") / self.folder
 
 
 TREATMENTS: tuple[Dynamics, ...] = ("fitted", "base")
@@ -168,6 +195,25 @@ its stages may be run again without ``--force``. The first treatment of
 ``dynamics`` is the reported one, and the only one of the other origins. The
 notebook tells how the base treatment was chosen (*The history of this study*).
 """
+
+
+def config_for(origin: int, panel: Panel) -> Config:
+    """Return the configuration of an origin with the sizes of a panel.
+
+    Parameters
+    ----------
+    origin
+        The forecast origin, a key of `CONFIGS`.
+    panel
+        The panel, a key of `PANELS`.
+
+    Returns
+    -------
+    Config
+        The configuration of the origin in `CONFIGS`, with the panel and the
+        sizes it overrides.
+    """
+    return replace(CONFIGS[origin], panel=panel, **PANELS[panel])
 
 
 class Study(NamedTuple):
@@ -251,7 +297,10 @@ def current_commit(root: Path = REPOSITORY) -> str:
     The code is the package, the scripts and the locked dependencies. A commit
     that changes only tests, the notebook or the documentation leaves it as is.
     The commit is read from the history, so a shallow clone, whose first commit
-    holds every file, gives another one than a full clone.
+    holds every file, gives another one than a full clone. A Modal container has
+    the code and no repository: there the launcher passes the commit it read on
+    the local machine in ``STUDY_COMMIT``, which is returned as it is when it is
+    set and not empty.
 
     Parameters
     ----------
@@ -265,6 +314,8 @@ def current_commit(root: Path = REPOSITORY) -> str:
         tracked, ``-dirty-`` and a hash of the changes follow, so that two
         states of uncommitted code get two names.
     """
+    if commit := os.environ.get("STUDY_COMMIT"):
+        return commit
     code = ("src", "scripts", "pyproject.toml", "uv.lock")
     commit = git("log", "-1", "--format=%H", "--", *code, root=root)
     changed = git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
@@ -1540,8 +1591,16 @@ def main() -> None:
         action="store_true",
         help="run a stage again at an origin that is not the development origin",
     )
+    parser.add_argument(
+        "--panel",
+        choices=PANELS,
+        default="top_1k",
+        help="the panel, which sets the sizes and the directories (default: %(default)s)",
+    )
     arguments = parser.parse_args()
-    run_stage(CONFIGS[arguments.origin], arguments.stage, force=arguments.force)
+    run_stage(
+        config_for(arguments.origin, arguments.panel), arguments.stage, force=arguments.force
+    )
 
 
 if __name__ == "__main__":

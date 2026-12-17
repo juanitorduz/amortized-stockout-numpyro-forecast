@@ -1,5 +1,6 @@
 """Tests for the benchmark forecasters and their quantile frames."""
 
+import sys
 from collections.abc import Callable
 from datetime import date, timedelta
 from functools import partial
@@ -15,7 +16,9 @@ from scipy.stats import norm
 
 from src.benchmarks import (
     CHRONOS_AHEAD,
+    CHRONOS_MODEL,
     CHRONOS_REPEATED,
+    CHRONOS_REVISION,
     COVARIATES,
     LightGBMFit,
     _with_leads,
@@ -24,6 +27,7 @@ from src.benchmarks import (
     lightgbm_crossed_share,
     lightgbm_quantiles,
     lightgbm_rows,
+    load_chronos,
     population_quantiles,
     statsforecast_quantiles,
 )
@@ -138,6 +142,11 @@ class StubPipeline:
         for level in quantile_levels:
             result[str(level)] = np.float32(self.quantile_value(level))
         return result
+
+
+def _pretrained(*args: Any, **kwargs: Any) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Stand in for ``Chronos2Pipeline.from_pretrained``: return the arguments it receives."""
+    return args, kwargs
 
 
 @pytest.mark.parametrize(
@@ -569,6 +578,23 @@ def test_chronos_rejects_warm_series_without_covariates(panel: pl.DataFrame, ori
     train, context, ahead = _windows(panel, origin, 3, 5)
     with pytest.raises(ValueError, match="covariates=True"):
         chronos_quantiles(context, ahead, covariates=False, train=train, pipeline=StubPipeline())
+
+
+@pytest.mark.parametrize(
+    ("cuda", "mps", "device"), [(True, True, "cuda"), (False, True, "mps"), (False, False, "cpu")]
+)
+def test_load_chronos_picks_cuda_then_mps_then_cpu(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool, mps: bool, device: str
+) -> None:
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps)),
+    )
+    chronos = SimpleNamespace(Chronos2Pipeline=SimpleNamespace(from_pretrained=_pretrained))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "chronos", chronos)
+    loaded = load_chronos()
+    assert loaded == ((CHRONOS_MODEL,), {"revision": CHRONOS_REVISION, "device_map": device})
 
 
 def test_population_forecast_is_the_quantile_of_the_same_weekday() -> None:
