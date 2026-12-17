@@ -47,10 +47,11 @@ The verdicts compare amortized with another method on the same cold series, with
 - **The predictive intervals are not calibrated.** With 3 days of context the 90% intervals cover 96% to 99% of the sales at the origins 48 and 62. On the days with availability below one half they cover 25% to 57% with 28 days of context. The coverage claim that was stated before the first run holds in 5 of 16 combinations of origin and context length.
 - **The cost of training is paid at every origin.** Simulation and training take about 9 minutes per origin on a laptop, which the network repays after 190 to 272 series forecast one at a time, or about 3,100 to 3,400 in batches of 200, at that origin.
 - **Without any sales of a series the approach has nothing to offer.**
+- **At full availability the model raises its forecast, and LightGBM lowers it.** With 28 days of context and an availability of one on every forecast day, the forecast of the network never falls below its forecast under the plan, and it rises by a median of 14.4% to 21.9% on the series with a plan below 80%. The LightGBM model trained on the recorded availability lowers its forecast for 83.5% to 94.0% of the cold series, and Chronos-2 raises its forecast by a median of 0.3% to 7.4% on the series with a plan below 80%. The demand is not recorded, so these counterfactual forecasts are not scored.
 
 This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The tables were produced by `make study` at commit `35946d7`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the plan of the response to its review are in `docs/`.
+The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later, run at commit `9e1bec1`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the plan of the response to its review are in `docs/`.
 
 ## Reproduce
 
