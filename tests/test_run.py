@@ -28,6 +28,8 @@ STAGES = (
     "nixtla",
     "lightgbm",
     "chronos",
+    "counterfactual",
+    "counterfactual_chronos",
     "score",
 )
 NUM_COLD, HORIZON = 4, 11

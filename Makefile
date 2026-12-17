@@ -17,7 +17,7 @@ prek: ## ruff, ty and the file checks
 
 ORIGIN ?= 62
 FORCE ?=
-STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos score
+STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos counterfactual counterfactual_chronos score
 
 study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62. FORCE=1 runs an origin again
 	@for stage in $(STAGES); do \

@@ -6,14 +6,14 @@ uv run python scripts/run.py <stage> --origin 62
 
 The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
 ``amortized``, ``refit``, ``timing``, ``nixtla``, ``lightgbm``, ``chronos``,
-``score``.
+``counterfactual``, ``counterfactual_chronos``, ``score``.
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
 notebook loads go to ``results/origin_<n>/``.
 
 The study has four origins (`CONFIGS`). Design choices are made at the
 development origin (day 62). ``lightgbm`` and ``chronos`` must run in separate
 processes: on macOS LightGBM and torch load two OpenMP runtimes and crash each
-other.
+other. So must ``counterfactual`` and ``counterfactual_chronos``.
 
 Every stage records the commit and the configuration it ran with. ``score``
 refuses to write the tables if a record is missing or if the stages disagree.
@@ -76,6 +76,7 @@ from src.benchmarks import (
 from src.data import (
     FORECAST_SCHEMA,
     PLAN_WINDOW,
+    QUANTILE_COLUMNS,
     PanelArrays,
     build_panel,
     context_window,
@@ -96,6 +97,9 @@ BASE_PRIOR = "base prior"
 
 ALL_CONTEXTS = "all"
 """Value of the ``k`` column of a comparison pooled over the context lengths."""
+
+FULL_AVAILABILITY = "full availability"
+"""The scenario of a counterfactual forecast with an availability of one on every forecast day."""
 
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
@@ -737,6 +741,13 @@ def load_estimator(cfg: Config, dynamics: Dynamics, seed: int) -> bf.BasicEstima
     return keras.saving.load_model(cfg.outputs / f"estimator_{dynamics}_{seed}.keras")
 
 
+def network_keys(cfg: Config, dynamics: Dynamics, seed: int, k: int) -> tuple[Array, Array]:
+    """Return the keys of the posterior draws and of the forecast of one network and context."""
+    keys = random.split(stream(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
+    key_network, key = random.split(reduce(random.fold_in, (seed, k), keys[3]))
+    return key_network, key
+
+
 def simulated_actuals(future: np.ndarray, ids: list[str], days: list[date]) -> pl.DataFrame:
     """Lay simulated future sales out as the frame `score_forecasts` reads."""
     return pl.DataFrame(
@@ -990,7 +1001,7 @@ def stage_amortized(cfg: Config) -> None:
                 context, ahead = cold_windows(study, cfg, k)
                 arrays = to_arrays(context)
                 network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
-                key_network, key = random.split(reduce(random.fold_in, (seed, k), keys[3]))
+                key_network, key = network_keys(cfg, dynamics, seed, k)
                 theta = sample_posterior(
                     estimator,
                     network,
@@ -1328,6 +1339,158 @@ def stage_chronos(cfg: Config) -> None:
     )
 
 
+def counterfactual_scenarios(ahead: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
+    """Return the inputs of the forecast days under the plan and at full availability.
+
+    Only the availability differs between the two: the promotions, the
+    discount and the calendar of the forecast days stay.
+    """
+    plan = ahead["planned"]
+    return {"plan": plan, FULL_AVAILABILITY: plan.with_columns(pl.lit(1.0).alias("availability"))}
+
+
+def check_scored(
+    cfg: Config, name: str, forecast: pl.DataFrame, *, information: str, dynamics: str, k: int
+) -> None:
+    """Check that a forecast is the one the study stored and scored for the same run.
+
+    Parameters
+    ----------
+    cfg
+        The configuration of the origin.
+    name
+        The forecast file of the stage that stored the run (`STAGE_FORECASTS`).
+    forecast
+        A forecast of one method in the `src.data.FORECAST_SCHEMA` layout.
+    information, dynamics, k
+        The run, with the first seed.
+
+    Raises
+    ------
+    RuntimeError
+        If the stored run has other series, days or quantiles.
+    """
+    method = forecast["method"][0]
+    stored = (
+        pl.read_parquet(cfg.outputs / "forecasts" / f"{name}.parquet")
+        .filter(
+            pl.col("method") == method,
+            pl.col("information") == information,
+            pl.col("dynamics") == dynamics,
+            pl.col("k") == k,
+            pl.col("seed") == 0,
+        )
+        .sort("unique_id", "ds")
+    )
+    forecast = forecast.sort("unique_id", "ds")
+    keys = ["unique_id", "ds"]
+    if not forecast.select(keys).equals(stored.select(keys)) or not np.allclose(
+        forecast.select(QUANTILE_COLUMNS).to_numpy(), stored.select(QUANTILE_COLUMNS).to_numpy()
+    ):
+        msg = f"the {information} forecast of {method} at k = {k} is not the one the study scored"
+        raise RuntimeError(msg)
+
+
+def counterfactual_rows(
+    forecast: pl.DataFrame, scenario: str, ahead: pl.DataFrame
+) -> pl.DataFrame:
+    """Reduce a forecast to the columns the notebook reads, with its scenario and availability.
+
+    ``mean`` is the mean of the 19 quantiles, which stands in for the mean of
+    the forecast.
+    """
+    return (
+        FORECAST_SCHEMA.validate(forecast)
+        .join(ahead.select("unique_id", "ds", "availability"), on=["unique_id", "ds"])
+        .select(
+            "method",
+            pl.lit(scenario).alias("scenario"),
+            "unique_id",
+            "ds",
+            "availability",
+            pl.mean_horizontal(QUANTILE_COLUMNS).alias("mean"),
+            "q05",
+            "q50",
+            "q95",
+        )
+        .sort("unique_id", "ds")
+    )
+
+
+def stage_counterfactual(cfg: Config) -> None:
+    """Forecast the cold series under the plan and at full availability: the network and LightGBM.
+
+    A counterfactual forecast changes the availability of the forecast days
+    and nothing else, and one model with one set of random numbers serves both
+    scenarios. The context is the longest one. The network is the first one of
+    the reported treatment, with the keys of `stage_amortized`, so its forecast
+    under the plan is the scored one. LightGBM is the model trained on the
+    recorded availability (``"realized"``): the one that reads the
+    availability of each forecast day. Both are checked against the stored
+    forecasts first. Run in its own process.
+    """
+    study = load_study(cfg)
+    dynamics, k = cfg.dynamics[0], max(cfg.contexts)
+    context, ahead = cold_windows(study, cfg, k)
+    arrays = to_arrays(context)
+    network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
+    key_network, key = network_keys(cfg, dynamics, 0, k)
+    theta = sample_posterior(
+        load_estimator(cfg, dynamics, 0),
+        network,
+        observed,
+        num_draws=cfg.forecast_draws,
+        seed=integer_seed(key_network),
+    )
+    warm_ahead = warm_inputs_ahead(study, cfg)["realized"]
+    model = fit_lightgbm(warm_history(study), warm_ahead, k=k, information="realized")
+    realized = lightgbm_quantiles(model, context, ahead["realized"])
+    check_scored(cfg, "lightgbm", realized, information="realized", dynamics="none", k=k)
+    frames = []
+    for scenario, inputs in counterfactual_scenarios(ahead).items():
+        future = to_arrays(inputs)
+        draws = forecast_from_draws(key, theta, future.inputs)
+        forecast = quantile_forecast(draws, future.unique_id, future.ds, "amortized")
+        if scenario == "plan":
+            check_scored(cfg, "amortized", forecast, information="planned", dynamics=dynamics, k=k)
+        frames += [
+            counterfactual_rows(forecast, scenario, inputs),
+            counterfactual_rows(lightgbm_quantiles(model, context, inputs), scenario, inputs),
+        ]
+    pl.concat(frames).write_parquet(cfg.results / "counterfactual.parquet")
+
+
+def stage_counterfactual_chronos(cfg: Config) -> None:
+    """Forecast the cold series under the plan and at full availability with Chronos-2.
+
+    The version with covariates and cross-learning whose warm series repeat
+    their last inputs (`CHRONOS_REPEATED`), at the longest context. The
+    availability of every cold series changes at once, so with cross-learning
+    the forecast of a series can also move with the other cold series of its
+    batch. The forecast under the plan is checked against the stored one first.
+    Run in its own process.
+    """
+    study = load_study(cfg)
+    pipeline = load_chronos()
+    k = max(cfg.contexts)
+    context, ahead = cold_windows(study, cfg, k)
+    warm = warm_history(study)
+    frames = []
+    for scenario, inputs in counterfactual_scenarios(ahead).items():
+        forecast = chronos_quantiles(
+            context,
+            inputs,
+            pipeline=pipeline,
+            covariates=True,
+            train=warm,
+            batch_size=cfg.chronos_batch_size,
+        )
+        if scenario == "plan":
+            check_scored(cfg, "chronos", forecast, information="planned", dynamics="none", k=k)
+        frames.append(counterfactual_rows(forecast, scenario, inputs))
+    pl.concat(frames).write_parquet(cfg.results / "counterfactual_chronos.parquet")
+
+
 RUN = ["information", "dynamics", "method", "k", "seed"]
 """The columns that identify one forecast run."""
 
@@ -1474,6 +1637,8 @@ STAGES = {
     "nixtla": stage_nixtla,
     "lightgbm": stage_lightgbm,
     "chronos": stage_chronos,
+    "counterfactual": stage_counterfactual,
+    "counterfactual_chronos": stage_counterfactual_chronos,
     "score": stage_score,
 }
 

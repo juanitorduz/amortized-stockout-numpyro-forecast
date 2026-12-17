@@ -65,11 +65,11 @@ make study ORIGIN=76
 make notebook                   # execute the notebook from results/
 ```
 
-`make study` runs the stages of `scripts/run.py` one after the other, each in its own process: `panel`, `warm`, `recovery`, `train`, `checks`, `amortized`, `refit`, `timing`, `nixtla`, `lightgbm`, `chronos`, `score`. The first run downloads the data (106 MB) and the Chronos-2 weights from Hugging Face, both at a pinned revision. Large artifacts go to `outputs/` (not committed); the tables the notebook loads go to `results/`.
+`make study` runs the stages of `scripts/run.py` one after the other, each in its own process: `panel`, `warm`, `recovery`, `train`, `checks`, `amortized`, `refit`, `timing`, `nixtla`, `lightgbm`, `chronos`, `counterfactual`, `counterfactual_chronos`, `score`. The first run downloads the data (106 MB) and the Chronos-2 weights from Hugging Face, both at a pinned revision. Large artifacts go to `outputs/` (not committed); the tables the notebook loads go to `results/`.
 
 Every stage records the last commit that changed the code and its configuration. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a study whose results you keep. Every stage run adds a line to `results/origin_<n>/runs.jsonl`. In this repository the four logs are filled, so `scripts/run.py` refuses to run a stage of origin 34, 48 or 76 again: add `FORCE=1`, and the log records the forced run. The development origin needs no force.
 
-LightGBM and torch must not be loaded in one process on macOS: they ship two OpenMP runtimes and crash each other. This is why `lightgbm` and `chronos` are separate stages.
+LightGBM and torch must not be loaded in one process on macOS: they ship two OpenMP runtimes and crash each other. This is why `lightgbm` and `chronos` are separate stages, and so are `counterfactual` and `counterfactual_chronos`.
 
 ## Layout
 
