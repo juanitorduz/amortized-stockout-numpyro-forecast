@@ -1,6 +1,6 @@
 # Plan: response to the second review of the white paper (pull request 9)
 
-Status: revision 2, after one adversarial review of revision 1 (section 6). Written on 2026-12-17 after the second review of commit `6054da1` and before any change to the code, the tables or the paper. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
+Status: revision 2, after one adversarial review of revision 1 (section 6). Section 7 lists the findings of the two reviews of the result. Written on 2026-12-17 after the second review of commit `6054da1` and before any change to the code, the tables or the paper. It is committed before the code, and the code before the new runs, as `AGENTS.md` asks.
 
 ## 1. The comments
 
@@ -123,3 +123,19 @@ One adversarial review read revision 1 against the code, the tables of the four 
 8. **Ten tables were two too many.** Changed: no table of the checks of the network, and one table of the coverage with two blocks, which also holds the $16$ cases of the calibration check.
 9. **The scores figure printed too small.** Changed: `figsize=(10, 7.5)`.
 10. **The colors of the demand figure.** Changed: D3 names the exception.
+
+## 7. Reviews of the result
+
+Two adversarial reviews read the new paper before its commit: one next to the three posts, for the voice, and one against the tables of the four origins, for the numbers. Their findings and what changed:
+
+1. **The misses on the stockout days.** The paper said since the first response that the upper end of the interval is too low on the days with a stockout. It is the other way: with $28$ days of context, $78\%$ to $100\%$ of the misses on those days are sales below the interval. Changed: the text says so, and the advice on the safety stock rests on a new last row of the coverage table, the share of the sales above the interval ($1.0\%$ to $8.7\%$, where $5\%$ is expected). This row is not in D2. The notebook said "too narrow on the days with a stockout" in three places, and now says that the intervals miss on those days.
+2. **The comparison under the recorded availability.** "We get the same picture" was a judgment that the numbers do not support: the network is then never "better" than the refit. Changed.
+3. **Judgments that the old paper does not hold.** "Clearly better" against LightGBM with $3$ days of context, and "we should not expect too much from a few days of data" for every parameter. Changed: both are gone.
+4. **Connectives.** The first draft opened ten sentences with "Note that" and stacked "On the one hand", "However", "Hence" in *Motivation*, *Uncertainty* and *Counterfactuals*. Changed: those paragraphs are rewritten, and the six questions, the findings and the two failures of the intervals lost their list form or their bold leads.
+5. **Terms.** "Panels" was used in the introduction before its definition, and the warm series had three names in *Methods*. Changed.
+6. **The panel table.** The median sales are those of the warm series, and its rows count the days before the forecast date. Changed: the label and the caption.
+7. **Captions.** The coverage table did not say what the nominal level is, and the table of the stockout days did not say that bold uses the unrounded values. Changed.
+8. **The PDF.** A table started at the bottom of a page and printed its header twice. Changed: each table asks for the space it needs.
+9. **Claims without a check.** Changed: the number check has a check for each comparative claim of the text ("mostly positive", "much smaller", "grows as the plan falls", "never falls").
+
+Not taken: the plan says that a paragraph on a table has at most two numbers. The paragraphs on the stockout days and on the panel keep more, because their claims are ranges over the four origins that no single row holds.
