@@ -59,12 +59,24 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## The notebook
 
-Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Only the executed `.ipynb` is committed. `make notebook` executes the committed notebook again from the tables in `results/`.
+Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Once the `.ipynb` exists, edit the `.py` script, write it back with `uv run jupytext --update --to notebook notebooks/<name>.py`, which keeps the cell ids, and execute the notebook with `make notebook`. Only the executed `.ipynb` is committed.
 
-- `az.style.use("arviz-darkgrid")`. Legends outside the axes and never below the default font size. Multi-panel figures use `layout="constrained"` and a bold `suptitle`.
-- No `print` in code cells, no `plt.show()`, no global `pl.Config` calls. Put a summary number in the title or as an annotation of the figure it describes.
+- `az.style.use("arviz-darkgrid")`. Multi-panel figures use `layout="constrained"`.
+- No `print` in code cells, no `plt.show()`, no global `pl.Config` calls. Put a summary number in the title or as an annotation of the figure it describes. A short preview of a table (`df.head()`) is fine: round its numbers and keep it short.
 - Define a function in the cell of its first use. Every `for` loop has a blank line before and after it.
 - The notebook loads results. It does not fit a model.
+- Read every number in the prose from the executed outputs, and read the prose again after every rerun. Every claim about the results is visible in a figure, a table or an `assert`. A claim from theory needs a derivation or a citation instead.
+- Treat a question in a review as a question. Check it, and push back with the reason when the suggestion does not hold. Put the answer in the notebook only when the reader needs it.
+
+### Plots
+
+- Titles are bold and size 18: `fig.suptitle("...", fontsize=18, fontweight="bold")`. A summary number can go in the title through an f-string. Do not put a count of draws or series in a title.
+- Prefer the arviz plot functions over hand-made matplotlib versions, and seaborn for bar plots (`sns.barplot` with `hue_order`, `palette` and `errorbar=None`) and heatmaps. Do not draw error bars on a bar plot: show the distribution or a forest plot instead.
+- Build the legend from labeled artists and put it below the axes, outside the plot area: `fig.legend(loc="outside lower center", ncol=...)`. No legend title. A figure does not rely on the legend of another figure.
+- Use the default matplotlib color cycle (`C0`, `C1`, ...). Give each method one color in the whole notebook, kept in a dict, and do not use that color for another meaning. Do not use gray for data: the `arviz-darkgrid` background is gray.
+- Draw a time series as a line, not as points. Stack panels that share the x axis with `nrows=2, ncols=1, sharex=True`, and use `col_wrap=3` when a grid gets too wide.
+- Format percentage axes with `PercentFormatter(xmax=1, decimals=0)` and count axes with `MaxNLocator(integer=True)`. Put numeric values on a numeric axis, not on evenly spaced categories. Add bar labels only when the values matter (`ax.bar_label(bars, fmt="{:,.0f}")`).
+- Keep the default font sizes of legends, labels and ticks. Keep the `;` at the end of every plot cell.
 
 ## Writing
 
