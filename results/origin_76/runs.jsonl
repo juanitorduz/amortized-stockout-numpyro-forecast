@@ -28,3 +28,17 @@
 {"stage": "counterfactual", "utc": "2026-12-18T10:00:49+00:00", "commit": "6159abfe7cd23903bec083ef2c3ebc9f83026ad0", "seconds": 102.6, "forced": true}
 {"stage": "counterfactual", "utc": "2026-12-18T11:11:09+00:00", "commit": "26b068257a5dbd7954d2221d821829447e3fd80a", "seconds": 101.9, "forced": true}
 {"stage": "counterfactual_chronos", "utc": "2026-12-18T11:11:23+00:00", "commit": "26b068257a5dbd7954d2221d821829447e3fd80a", "seconds": 12.1, "forced": true}
+{"stage": "panel", "utc": "2026-12-18T17:23:01+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 0.5, "forced": true}
+{"stage": "warm", "utc": "2026-12-18T17:26:35+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 211.7, "forced": true}
+{"stage": "recovery", "utc": "2026-12-18T17:30:38+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 239.5, "forced": true}
+{"stage": "train", "utc": "2026-12-18T18:00:44+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 1802.9, "forced": true}
+{"stage": "checks", "utc": "2026-12-18T18:06:00+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 312.0, "forced": true}
+{"stage": "amortized", "utc": "2026-12-18T18:06:27+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 23.3, "forced": true}
+{"stage": "refit", "utc": "2026-12-18T18:13:28+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 418.6, "forced": true}
+{"stage": "timing", "utc": "2026-12-18T18:15:01+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 89.7, "forced": true}
+{"stage": "nixtla", "utc": "2026-12-18T18:15:14+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 10.6, "forced": true}
+{"stage": "lightgbm", "utc": "2026-12-18T18:26:55+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 699.0, "forced": true}
+{"stage": "chronos", "utc": "2026-12-18T18:28:15+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 76.7, "forced": true}
+{"stage": "counterfactual", "utc": "2026-12-18T18:29:55+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 97.0, "forced": true}
+{"stage": "counterfactual_chronos", "utc": "2026-12-18T18:30:10+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 12.7, "forced": true}
+{"stage": "score", "utc": "2026-12-18T18:30:18+00:00", "commit": "0c80db1ca0fd973f230dbdae4c91208df3a02f27", "seconds": 4.4, "forced": true}
