@@ -607,15 +607,7 @@ Do LightGBM and Chronos-2 give the same answer? Both read the availability as an
 - For LightGBM, we use the model trained on the recorded availability, as it is the one that reads the availability of the day it forecasts. The LightGBM model behind the scores under planned availability reads the mean availability of the week before a day instead.
 - For Chronos-2, we use the version with covariates and cross-learning that repeats the last inputs of the warm series, and we set the availability of every cold series to $1$.
 
-@fig-demand-methods repeats the six series of @fig-demand for the three methods, each with its forecast under the recorded availability and its forecast at an availability of $1$.
-
-::: {#fig-demand-methods}
-{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-demand-methods >}}
-
-The six cold series of @fig-demand (rows) for the network, LightGBM and Chronos-2 (columns), at origin $76$ with $28$ days of context. In every column, the orange line and band are the mean and the $90\%$ interval of the method's forecast under the recorded availability, and the green ones are those of its forecast at an availability of $1$. The black line is the sales and the blue line the recorded availability (right axis). The first column repeats @fig-demand.
-:::
-
-On the days without stock, LightGBM behaves like the model and Chronos-2 does not. Over the $13$ such days of the six series, the mean forecast of LightGBM goes from $0.3$ units per day under the recorded availability to $4.8$ at an availability of $1$, close to the network's $0.2$ and $4.7$. The forecast of Chronos-2 stays near $4.6$ units per day in both scenarios, although the stores sold $0.07$ units per day on these days. On the days with a full shelf the two forecasts of LightGBM coincide, as those of the network do, since its model of a day reads the availability of that day alone.
+For the six series of @fig-demand, LightGBM behaves like the model on the days without stock and Chronos-2 does not. Over the $13$ such days of the six series, the mean forecast of LightGBM goes from $0.3$ units per day under the recorded availability to $4.8$ at an availability of $1$, close to the network's $0.2$ and $4.7$. The forecast of Chronos-2 stays near $4.6$ units per day in both scenarios, although the stores sold $0.07$ units per day on these days. On the days with a full shelf the two forecasts of LightGBM coincide, as those of the network do, since its model of a day reads the availability of that day alone.
 
 We cannot score a counterfactual, as the dataset does not record the demand. There is one check that needs no demand, though: if the stock limits the sales, more stock cannot lower them. Over all the cold series, from the recorded availability to an availability of $1$, LightGBM lowers the $14$-day forecast of $1.0\%$ to $17.0\%$ of the series, depending on the origin, and Chronos-2 that of $22.5\%$ to $43.5\%$. The network lowers none, as its availability factor rises with the availability.
 
@@ -657,6 +649,16 @@ The lift at full availability of the cold series, with $28$ days of context. Bol
 For the series with a plan below $80\%$, the model and LightGBM agree on the direction of the effect, as neither lowers its forecast for any of them. The median lift of these series is $15.1\%$ to $21.6\%$ for the network and $12.2\%$ to $15.8\%$ for LightGBM. The two lifts also rank these series alike, with a rank correlation of $0.72$ to $0.88$, and the lift of LightGBM is the smaller one for $60\%$ to $97\%$ of them.
 
 The two methods differ in how they get this sign. The lift of the network is never negative, as its availability factor rises with the availability, so the sign holds by construction for every series with a positive demand. LightGBM learns its sign from the data instead, and it still lowers its forecast for $12.5\%$ to $45.0\%$ of the series, all of them with a plan above $80\%$. None of these forecasts falls by more than $3.1\%$.
+
+@fig-demand-methods shows the four cold series of origin $76$ with the most negative lift of LightGBM.
+
+::: {#fig-demand-methods}
+{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-demand-methods >}}
+
+The four cold series of origin $76$ with the most negative lift of LightGBM (rows), for the network, LightGBM and Chronos-2 (columns), with $28$ days of context. In every column, the orange line and band are the mean and the $90\%$ interval of the method's forecast under the plan, and the green ones are those of its forecast at an availability of $1$. The black line is the sales, the solid blue line the recorded availability and the dotted blue line the plan (right axis). The annotation gives the lift of the method.
+:::
+
+All four series belong to one product and have a plan of $93\%$ to $97\%$, so a full shelf adds little demand in the model, whose forecast rises by $0.5\%$ to $1.5\%$. LightGBM lowers their forecast by $2.9\%$ to $3.1\%$ instead, a change that is small next to the width of its intervals but has the wrong sign.
 
 Chronos-2 raises its forecast much less than the other two methods, as its lifts are mostly positive but much smaller than those of the network. Even the series whose plan is already $1$ get a lift between $-5.1\%$ and $1.5\%$, which can only come from the other cold series that Chronos-2 reads with them.
 

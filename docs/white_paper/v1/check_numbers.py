@@ -1949,6 +1949,27 @@ check(
     r"as within a series it is $2\%$",
 )
 
+# The four series of the figure with the most negative lift of LightGBM
+four = (
+    lift[76].filter(pl.col("method") == "LightGBM").sort("lift", "unique_id")["unique_id"].head(4)
+)
+four_lifts = lift[76].filter(pl.col("unique_id").is_in(four.to_list()))
+check(
+    "the four series: products, plan (%), lift of the network and of LightGBM (%)",
+    (
+        {unique_id.split("::")[1] for unique_id in four},
+        span([100 * v for v in four_lifts.filter(pl.col("method") == "LightGBM")["plan"]], 0),
+        span(four_lifts.filter(pl.col("method") == "amortized")["lift"].to_list(), 1),
+        span([-v for v in four_lifts.filter(pl.col("method") == "LightGBM")["lift"]], 1),
+    ),
+    ({"4"}, (93, 97), (0.5, 1.5), (2.9, 3.1)),
+    (
+        r"All four series belong to one product and have a plan of $93\%$ to $97\%$",
+        r"whose forecast rises by $0.5\%$ to $1.5\%$",
+        r"LightGBM lowers their forecast by $2.9\%$ to $3.1\%$ instead",
+    ),
+)
+
 # The scores on stockout days and the conditions of the cost
 check(
     "break-even one at a time: a few hundred series at every origin",
