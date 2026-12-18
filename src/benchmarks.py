@@ -27,6 +27,7 @@ LightGBM and torch must not be loaded in one process on macOS, so
 from itertools import pairwise
 from typing import Any, NamedTuple, cast
 
+import numpy as np
 import polars as pl
 
 from src.data import (
@@ -209,26 +210,43 @@ def statsforecast_quantiles(
     return _validated(pl.concat(frames))
 
 
-def _with_leads(frame: pl.DataFrame, horizon: int, plan_days: int | None = None) -> pl.DataFrame:
-    """Give each row the inputs of its own day and of the ``horizon - 1`` days after it.
+def _with_inputs(
+    frame: pl.DataFrame, horizon: int, k: int, plan_days: int | None = None
+) -> pl.DataFrame:
+    """Give each row the inputs of the days from its own on, and the availability before it.
 
     The column ``<input>_lead<j>`` of the row of day ``t`` is the input of day
-    ``t + j`` of the same series. It is null where that day is not in ``frame``.
+    ``t + j`` of the same series, for ``j`` below ``horizon``. It is null where
+    that day is not in ``frame``.
 
     With ``plan_days`` every availability lead of the row of day ``t`` is the
     mean availability of the ``plan_days`` days before ``t``: what a forecast
     made on day ``t`` reads under planned availability
     (`src.data.inputs_ahead`).
+
+    The availability of the context enters as its sales do in `fit_lightgbm()`:
+    ``availability_lag<i>`` is the availability of day ``t - i`` for ``i`` up
+    to ``min(k, MAX_LAG)``, and ``availability_mean`` is its mean over the
+    ``min(k, MAX_ROLLING_WINDOW)`` days before ``t``, or over the days there
+    are. Both are null where no day before ``t`` is in ``frame``.
     """
+    availability = pl.col("availability")
     leads = {
         f"{name}_lead{j}": pl.col(name).shift(-j).over("unique_id")
         for j in range(horizon)
         for name in COVARIATES
     }
     if plan_days is not None:
-        plan = pl.col("availability").shift(1).rolling_mean(plan_days, min_samples=1)
+        plan = availability.shift(1).rolling_mean(plan_days, min_samples=1)
         leads |= {f"availability_lead{j}": plan.over("unique_id") for j in range(horizon)}
-    return frame.sort("unique_id", "ds").select("unique_id", "ds", "y", **leads)
+    lags = {
+        f"availability_lag{i}": availability.shift(i).over("unique_id")
+        for i in range(1, min(k, MAX_LAG) + 1)
+    }
+    mean = availability.shift(1).rolling_mean(min(k, MAX_ROLLING_WINDOW), min_samples=1)
+    return frame.sort("unique_id", "ds").select(
+        "unique_id", "ds", "y", **leads, **lags, availability_mean=mean.over("unique_id")
+    )
 
 
 class LightGBMFit(NamedTuple):
@@ -265,6 +283,11 @@ def lightgbm_rows(
     the ``min(k, PLAN_WINDOW)`` days before ``t``, the plan of
     `src.data.inputs_ahead`; the availability of ``ahead`` is then not read.
 
+    A forecast is also served the context window, so the row holds the
+    availability of the days before ``t`` in the columns
+    ``availability_lag<i>`` and ``availability_mean``, built for a context of
+    ``k`` days as the sales features of `fit_lightgbm()` are.
+
     Parameters
     ----------
     train
@@ -281,8 +304,10 @@ def lightgbm_rows(
     -------
     polars.DataFrame
         One row per warm series and day before the origin, with the columns
-        ``unique_id``, ``ds``, ``y`` and the lead columns. No lead is null,
-        except the planned availability of the first day of a series.
+        ``unique_id``, ``ds``, ``y``, the lead columns and the availability of
+        the context. No lead is null, except the planned availability of the
+        first day of a series. The availability of the context is null on the
+        first days of a series, where its sales features are null too.
 
     Raises
     ------
@@ -299,7 +324,7 @@ def lightgbm_rows(
     columns = ["unique_id", "ds", "y", *COVARIATES]
     days = pl.concat([train.select(columns), ahead.select(columns)])
     plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
-    return _with_leads(days, ahead["ds"].n_unique(), plan_days).filter(pl.col("ds") < origin)
+    return _with_inputs(days, ahead["ds"].n_unique(), k, plan_days).filter(pl.col("ds") < origin)
 
 
 def fit_lightgbm(
@@ -314,21 +339,27 @@ def fit_lightgbm(
 ) -> LightGBMFit | None:
     """Fit LightGBM quantile models on the warm series through mlforecast.
 
-    The forecast is direct: mlforecast fits one model per quantile level and
-    forecast day (``max_horizon``), 19 times 14 or 266 models in the study, all
-    on one feature row per series and day. The row of day ``t`` holds
+    The forecast is direct: one model per quantile level and forecast day
+    (``max_horizon``), 19 times 14 or 266 models in the study, all on one
+    feature row per series and day. The row of day ``t`` holds
 
     - the sales of the ``min(k, 7)`` days before ``t`` and their mean over the
       ``min(k, 28)`` days before ``t``, so a context of ``k`` days fills every
       sales feature. Early in a warm series the mean is taken over the days
       there are, so the long window does not remove training rows;
+    - the availability of the same days, in the same two forms;
     - the weekday of ``t``;
     - the availability and the four regression features of the days ``t`` to
       ``t + horizon - 1`` (the lead columns of `lightgbm_rows()`).
 
     The model of forecast day ``j`` learns the sales of day ``t + j`` from that
-    row. It reads the inputs of the forecast days and of no day before them:
-    the availability of the context days enters only through the sales.
+    row, and of the availability leads it reads only the one of day ``t + j``.
+    A first version read all of them and none of the context: it then took the
+    stock of the other forecast days as a signal about the demand, and a full
+    shelf on every forecast day lowered its forecast for most series.
+    mlforecast serves every model the same feature row, so the model of day
+    ``j`` is fitted with the availability leads of the other days held
+    constant, and a tree never splits on a constant column.
 
     Every hyperparameter of LightGBM except ``n_estimators`` is the default of
     the library (31 leaves, learning rate 0.1, at least 20 rows per leaf). The
@@ -371,6 +402,7 @@ def fit_lightgbm(
     from lightgbm import LGBMRegressor
     from mlforecast import MLForecast
     from mlforecast.lag_transforms import RollingMean
+    from sklearn.base import clone
 
     models: dict[str, Any] = {
         column: LGBMRegressor(
@@ -393,7 +425,19 @@ def fit_lightgbm(
         date_features=["weekday"],
     )
     rows = lightgbm_rows(train, ahead, k=k, information=information)
-    forecaster.fit(rows, static_features=[], max_horizon=ahead["ds"].n_unique())
+    horizon = ahead["ds"].n_unique()
+    features, sales = forecaster.preprocess(
+        rows, static_features=[], max_horizon=horizon, return_X_y=True
+    )
+    leads = [f"availability_lead{day}" for day in range(horizon)]
+    forecaster.models_ = {column: [] for column in models}
+    for day, lead in enumerate(leads):
+        known = ~np.isnan(sales[:, day])
+        own_day = features.with_columns(
+            pl.lit(0.0).alias(other) for other in leads if other != lead
+        ).filter(known)
+        for column, model in models.items():
+            forecaster.models_[column].append(clone(model).fit(own_day, sales[known, day]))
     return LightGBMFit(forecaster=forecaster, context_days=k)
 
 
@@ -409,7 +453,7 @@ def _lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame
         )
         raise ValueError(msg)
     origin = ahead.select(pl.col("ds").min()).item()
-    cold = _with_leads(pl.concat([context, ahead]), horizon)
+    cold = _with_inputs(pl.concat([context, ahead]), horizon, k)
     return model.forecaster.predict(
         h=horizon,
         new_df=cold.filter(pl.col("ds") < origin),
@@ -423,9 +467,9 @@ def lightgbm_quantiles(
     """Forecast with the LightGBM quantile models of `fit_lightgbm()`.
 
     mlforecast builds one feature row per series, the row of the forecast
-    origin: the sales features come from ``context`` and the lead columns from
-    ``ahead``. Each fitted model of a quantile level and forecast day predicts
-    from that row.
+    origin: the sales features and the availability of the context come from
+    ``context`` and the lead columns from ``ahead``. Each fitted model of a
+    quantile level and forecast day predicts from that row.
 
     Parameters
     ----------

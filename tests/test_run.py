@@ -192,16 +192,24 @@ def test_the_networks_of_two_origins_do_not_share_a_seed(run: ModuleType) -> Non
     ]
 
 
-def test_the_one_day_scenarios_fill_the_shelf_on_one_day_and_on_every_other_day(
+def test_the_full_scenario_differs_from_the_plan_in_the_availability_alone(
     run: ModuleType,
 ) -> None:
     days = [FIRST_DAY + timedelta(days=day) for day in range(3)]
-    plan = pl.DataFrame({"unique_id": ["a"] * 3, "ds": days, "availability": [0.5, 0.6, 0.7]})
+    plan = pl.DataFrame(
+        {
+            "unique_id": ["a"] * 3,
+            "ds": days,
+            "availability": [0.5, 0.6, 0.7],
+            "activity_flag": [0.0, 1.0, 0.0],
+        }
+    )
 
-    scenarios = run.one_day_scenarios(plan, days[1])
+    scenarios = run.counterfactual_scenarios({"planned": plan})
 
-    assert scenarios[run.OWN_DAY]["availability"].to_list() == [0.5, 1.0, 0.7]
-    assert scenarios[run.OTHER_DAYS]["availability"].to_list() == [1.0, 0.6, 1.0]
+    assert scenarios["plan"].equals(plan)
+    assert scenarios[run.FULL_AVAILABILITY]["availability"].to_list() == [1.0, 1.0, 1.0]
+    assert scenarios[run.FULL_AVAILABILITY].drop("availability").equals(plan.drop("availability"))
 
 
 def test_the_thirds_of_the_horizon_split_the_14_days_into_5_5_and_4(run: ModuleType) -> None:
@@ -591,6 +599,31 @@ def test_only_the_methods_that_read_the_inputs_differ_between_the_information_se
     for method in readers:
         assert not np.allclose(medians[method, "planned"], medians[method, "realized"]), method
     assert not np.allclose(medians[CHRONOS_REPEATED, "planned"], medians[CHRONOS_AHEAD, "planned"])
+
+
+@pytest.mark.slow
+def test_a_forecast_that_is_not_the_scored_one_is_refused(
+    run: ModuleType,
+    cfg: Any,
+    study: Path,
+    forecasts: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(study)
+    is_run = (pl.col("information") == "realized") & (pl.col("dynamics") == "none")
+    stored = forecasts.filter(pl.col("method") == "LightGBM", is_run, pl.col("seed") == 0)
+    scored = {"information": "realized", "dynamics": "none"}
+    forecast = stored.filter(pl.col("k") == 7)
+
+    run.check_scored(cfg, "lightgbm", forecast, k=7, **scored)
+    for changed in (
+        forecast.with_columns(pl.col("q50") * 1.01),
+        forecast.head(forecast.height - 1),
+    ):
+        with pytest.raises(RuntimeError, match="not the one the study scored"):
+            run.check_scored(cfg, "lightgbm", changed, k=7, **scored)
+    with pytest.raises(RuntimeError, match="not the one the study scored"):
+        run.check_scored(cfg, "lightgbm", stored.filter(pl.col("k") == 3), k=7, **scored)
 
 
 @pytest.mark.slow

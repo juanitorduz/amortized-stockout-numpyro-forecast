@@ -110,12 +110,6 @@ FULL_AVAILABILITY = "full availability"
 RECORDED_AVAILABILITY = "recorded availability"
 """The scenario of the network forecast that reads the availability recorded on the forecast days."""
 
-OWN_DAY = "full availability, own day"
-"""The LightGBM scenario with an availability of one only on the day that is forecast."""
-
-OTHER_DAYS = "full availability, other days"
-"""The LightGBM scenario with an availability of one on every forecast day but the one forecast."""
-
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
 
@@ -485,6 +479,11 @@ def stage_panel(cfg: Config) -> None:
     top_five = products.sort("series", descending=True).head(5)["series"].sum()
     cold_products = cold.group_by("product_id").agg(pl.col("unique_id").n_unique().alias("series"))
     cold_top_five = cold_products.sort("series", descending=True).head(5)["series"].sum()
+    constant = (
+        train.filter(pl.col("split") == "warm")
+        .group_by("unique_id")
+        .agg(pl.col("activity_flag", "discount_magnitude").n_unique() == 1)
+    )
     write_json(
         cfg.results / "panel.json",
         {
@@ -507,6 +506,8 @@ def stage_panel(cfg: Config) -> None:
             "share_days_availability_below_half": float(
                 (train["availability"].to_numpy() < 0.5).mean()
             ),
+            "share_of_warm_series_with_a_constant_promotion": constant["activity_flag"].mean(),
+            "share_of_warm_series_with_a_constant_discount": constant["discount_magnitude"].mean(),
             "scale_quantiles": dict(
                 zip(
                     ("min", "q25", "median", "q75", "max"),
@@ -1369,25 +1370,6 @@ def counterfactual_scenarios(ahead: dict[str, pl.DataFrame]) -> dict[str, pl.Dat
     return {"plan": plan, FULL_AVAILABILITY: plan.with_columns(pl.lit(1.0).alias("availability"))}
 
 
-def one_day_scenarios(plan: pl.DataFrame, day: date) -> dict[str, pl.DataFrame]:
-    """Return the plan with full availability on one forecast day only, and on the other days only.
-
-    A LightGBM forecast of a day reads the availability of every forecast day.
-    The two scenarios split its lift at full availability into the part of the
-    day that is forecast (`OWN_DAY`) and the part of the other days
-    (`OTHER_DAYS`). Only the forecast of ``day`` is read from either of them.
-    """
-    on_day, availability = pl.col("ds") == day, pl.col("availability")
-    return {
-        OWN_DAY: plan.with_columns(
-            pl.when(on_day).then(1.0).otherwise(availability).alias("availability")
-        ),
-        OTHER_DAYS: plan.with_columns(
-            pl.when(on_day).then(availability).otherwise(1.0).alias("availability")
-        ),
-    }
-
-
 def check_scored(
     cfg: Config, name: str, forecast: pl.DataFrame, *, information: str, dynamics: str, k: int
 ) -> None:
@@ -1471,12 +1453,8 @@ def stage_counterfactual(cfg: Config) -> None:
     draws it next to the forecast at full availability. Run in its own
     process.
 
-    The lift of LightGBM at full availability is split by forecast day
-    (`one_day_scenarios`). What is reported was fixed at the development origin:
-    the share of the cold series with a negative lift and the median lift of
-    the series with a plan below 80%, for the own day, the other days and all
-    days. The sales and the availability of every cold series over the context
-    and the forecast days go to ``cold_series.parquet``: the notebook draws the
+    The sales and the availability of every cold series over the context and
+    the forecast days go to ``cold_series.parquet``: the notebook draws the
     six series whose recorded availability has the highest standard deviation
     over the forecast days.
     """
@@ -1508,13 +1486,6 @@ def stage_counterfactual(cfg: Config) -> None:
             counterfactual_rows(forecast, scenario, inputs),
             counterfactual_rows(lightgbm_quantiles(model, context, inputs), scenario, inputs),
         ]
-    plan = ahead["planned"]
-    for day in plan["ds"].unique().sort():
-        for scenario, inputs in one_day_scenarios(plan, day).items():
-            rows = counterfactual_rows(
-                lightgbm_quantiles(model, context, inputs), scenario, inputs
-            )
-            frames.append(rows.filter(pl.col("ds") == day))
     recorded = to_arrays(ahead["realized"])
     forecast = quantile_forecast(
         forecast_from_draws(key, theta, recorded.inputs),
