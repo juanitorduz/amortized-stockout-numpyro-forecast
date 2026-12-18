@@ -1466,9 +1466,9 @@ def stage_counterfactual(cfg: Config) -> None:
     under the plan is the scored one. LightGBM is the model trained on the
     recorded availability (``"realized"``): the one that reads the
     availability of each forecast day. Both are checked against the stored
-    forecasts first. The network is also forecast under the recorded
-    availability, which is its scored forecast under realized availability: the
-    notebook draws it next to the forecast at full availability. Run in its own
+    forecasts first. Both are also stored under the recorded availability,
+    which is their scored forecast under realized availability: the notebook
+    draws it next to the forecast at full availability. Run in its own
     process.
 
     The lift of LightGBM at full availability is split by forecast day
@@ -1524,6 +1524,7 @@ def stage_counterfactual(cfg: Config) -> None:
     )
     check_scored(cfg, "amortized", forecast, information="realized", dynamics=dynamics, k=k)
     frames.append(counterfactual_rows(forecast, RECORDED_AVAILABILITY, ahead["realized"]))
+    frames.append(counterfactual_rows(realized, RECORDED_AVAILABILITY, ahead["realized"]))
     pl.concat(frames).write_parquet(cfg.results / "counterfactual.parquet")
     cold = study.panel.filter(pl.col("split") == "cold")
     pl.concat([context, forecast_window(cold, study.origin, cfg.horizon)]).select(
@@ -1532,22 +1533,25 @@ def stage_counterfactual(cfg: Config) -> None:
 
 
 def stage_counterfactual_chronos(cfg: Config) -> None:
-    """Forecast the cold series under the plan and at full availability with Chronos-2.
+    """Forecast the cold series with Chronos-2: the plan, full and recorded availability.
 
     The version with covariates and cross-learning whose warm series repeat
     their last inputs (`CHRONOS_REPEATED`), at the longest context. The
     availability of every cold series changes at once, so with cross-learning
     the forecast of a series can also move with the other cold series of its
-    batch. The forecast under the plan is checked against the stored one first.
-    Run in its own process.
+    batch. The forecasts under the plan and under the recorded availability
+    are checked against the stored ones: they are the scored forecasts under
+    planned and under realized availability. Run in its own process.
     """
     study = load_study(cfg)
     pipeline = load_chronos()
     k = max(cfg.contexts)
     context, ahead = cold_windows(study, cfg, k)
     warm = warm_history(study)
+    scored = {"plan": "planned", RECORDED_AVAILABILITY: "realized"}
+    scenarios = counterfactual_scenarios(ahead) | {RECORDED_AVAILABILITY: ahead["realized"]}
     frames = []
-    for scenario, inputs in counterfactual_scenarios(ahead).items():
+    for scenario, inputs in scenarios.items():
         forecast = chronos_quantiles(
             context,
             inputs,
@@ -1556,8 +1560,10 @@ def stage_counterfactual_chronos(cfg: Config) -> None:
             train=warm,
             batch_size=cfg.chronos_batch_size,
         )
-        if scenario == "plan":
-            check_scored(cfg, "chronos", forecast, information="planned", dynamics="none", k=k)
+        if scenario in scored:
+            check_scored(
+                cfg, "chronos", forecast, information=scored[scenario], dynamics="none", k=k
+            )
         frames.append(counterfactual_rows(forecast, scenario, inputs))
     pl.concat(frames).write_parquet(cfg.results / "counterfactual_chronos.parquet")
 
