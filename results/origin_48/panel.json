@@ -13,6 +13,8 @@
   "post_launch_days_before_origin": 18,
   "share_zero_sales_days": 0.014125,
   "share_days_availability_below_half": 0.16439583333333332,
+  "share_of_warm_series_with_a_constant_promotion": 0.7175,
+  "share_of_warm_series_with_a_constant_discount": 0.61,
   "scale_quantiles": {
     "min": 3.91,
     "q25": 4.347,
