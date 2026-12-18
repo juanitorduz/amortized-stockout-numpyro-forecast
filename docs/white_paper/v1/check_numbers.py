@@ -1460,7 +1460,82 @@ def last_commits(stage: str) -> set[str]:
 check(
     "commits of the last run of the counterfactual stages",
     {stage: last_commits(stage) for stage in ("counterfactual", "counterfactual_chronos")},
-    {"counterfactual": {"6159abf"}, "counterfactual_chronos": {"9e1bec1"}},
+    {"counterfactual": {"26b0682"}, "counterfactual_chronos": {"26b0682"}},
+)
+
+
+def scenario_pairs(origin: int) -> pl.DataFrame:
+    """Return the mean forecast under the recorded and at full availability, per method and day."""
+    return (
+        pl.concat(
+            [
+                table(origin, "counterfactual.parquet"),
+                table(origin, "counterfactual_chronos.parquet"),
+            ]
+        )
+        .filter(pl.col("scenario").is_in(["recorded availability", "full availability"]))
+        .pivot(on="scenario", index=["method", "unique_id", "ds"], values="mean")
+        .rename({"recorded availability": "recorded", "full availability": "full"})
+        .join(
+            table(origin, "cold_series.parquet").select("unique_id", "ds", "y", "availability"),
+            on=["unique_id", "ds"],
+        )
+    )
+
+
+def by_method(frame: pl.DataFrame, statistic: pl.Expr, digits: int) -> list[float]:
+    """Return a statistic of the network, LightGBM and Chronos-2, in this order."""
+    values = dict(frame.group_by("method").agg(statistic.alias("value")).iter_rows())
+    return [round(values[m], digits) for m in ("amortized", "LightGBM", REPEATED)]
+
+
+# The figure of the three methods under the recorded and at full availability
+six = scenario_pairs(76).filter(pl.col("unique_id").is_in(demand_ids))
+without = six.filter(pl.col("availability") == 0)
+shelf = six.filter(pl.col("availability") == 1)
+check(
+    "six series: days without stock, their sales per day, and days with a full shelf",
+    (
+        without.filter(pl.col("method") == "amortized").height,
+        round(
+            without.filter(pl.col("method") == "amortized").select(pl.col("y").mean()).item(), 2
+        ),
+        shelf.filter(pl.col("method") == "amortized").height,
+    ),
+    (13, 0.07, 28),
+)
+check(
+    "days without stock: mean forecast under the recorded availability (units per day)",
+    by_method(without, pl.col("recorded").mean(), 1),
+    [0.2, 0.4, 4.6],
+)
+check(
+    "days without stock: mean forecast at an availability of 1 (units per day)",
+    by_method(without, pl.col("full").mean(), 1),
+    [4.7, 4.9, 4.6],
+)
+check(
+    "days with a full shelf of the six series: days with a lower forecast at an availability of 1",
+    by_method(shelf, (pl.col("full") < pl.col("recorded")).sum(), 0)[:2],
+    [0, 25],
+)
+check(
+    "days with a full shelf of the six series: days where the two forecasts of the network differ",
+    shelf.filter(pl.col("method") == "amortized", pl.col("full") != pl.col("recorded")).height,
+    0,
+)
+lower = {
+    o: by_method(
+        scenario_pairs(o).group_by("method", "unique_id").agg(pl.col("full", "recorded").sum()),
+        100 * (pl.col("full") < pl.col("recorded")).mean(),
+        1,
+    )
+    for o in ORIGINS
+}
+check(
+    "series with a lower 14-day forecast at an availability of 1 than under the recorded one (%)",
+    [span([lower[o][i] for o in ORIGINS], 1) for i in range(3)],
+    [(0.0, 0.0), (34.5, 61.5), (22.5, 43.5)],
 )
 
 # The scores with three days of context, and how far apart the six methods are

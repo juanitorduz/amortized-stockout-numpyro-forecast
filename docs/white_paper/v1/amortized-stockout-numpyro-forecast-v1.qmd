@@ -9,7 +9,7 @@ author: "Juan Orduz"
 date: 2026-12-18
 date-format: "[Version 1,] MMMM YYYY"
 abstract: |
-  A retailer needs a forecast for every product that a store starts to sell, from its first days of sales on, and stockouts hide a part of the demand on these days. We study a Bayesian demand model that separates the demand from the availability of the product, and we compare two ways to compute its posterior for such a new series: a refit with stochastic variational inference (SVI), and amortized inference, in which a neural network trained on simulations of the model returns the posterior in a single pass. In a proof of concept at four forecast dates of the FreshRetailNet-50K dataset, each with $200$ new series, the forecasts of the network are as accurate as those of the refit. After about $12$ minutes of work per forecast date (one SVI fit and the training of the network), a batch of $200$ series takes about half a second instead of about $35$ seconds. The prior matters more than the inference method: the SVI fit learns it from the series with a long history, and with three days of sales it lowers the forecast error of the refit by $17\%$ to $20\%$. The model is also the only method whose forecast never falls when we set the availability to $1$, whereas LightGBM lowers its forecast for most series. No method is the most accurate at every forecast date, and the forecast intervals are not yet good enough to set a safety stock. Even so, the model with amortized inference is a very good candidate for cold-start forecasts, as it is fast and a decision does not have to rely on a black box.
+  We study a Bayesian demand model that separates the demand from the availability of a product, and we compare two ways to compute its posterior: a refit with stochastic variational inference (SVI), and amortized inference, in which a neural network trained on simulations of the model returns the posterior in a single pass. Our motivation is the cold-start problem: a retailer needs a forecast for every product that a store starts to sell, when the new series has only a few days of sales and stockouts hide a part of the demand on these days. In a proof of concept at four forecast dates of the FreshRetailNet-50K dataset, each with $200$ new series, the forecasts of the network are as accurate as those of the refit. After about $12$ minutes of work per forecast date (one SVI fit and the training of the network), a batch of $200$ series takes about half a second instead of about $35$ seconds. The prior matters more than the inference method: the SVI fit learns it from the series with a long history, and with three days of sales it lowers the forecast error of the refit by $17\%$ to $20\%$. The model is also the only method whose forecast never falls when we set the availability to $1$, whereas LightGBM lowers its forecast for most series. No method is the most accurate at every forecast date, and the forecast intervals are not yet good enough to set a safety stock. Even so, the model with amortized inference is a very good candidate for cold-start forecasts, as it is fast and a decision does not have to rely on a black box.
 format:
   pdf:
     documentclass: article
@@ -20,6 +20,7 @@ format:
     number-sections: true
     colorlinks: true
     fig-pos: "tbp"
+    tbl-cap-location: bottom
     include-in-header:
       text: |
         % An embedded notebook figure carries its size in pixels, which runs off the page.
@@ -46,6 +47,8 @@ format:
           flow/.style={-{Stealth[length=5pt]}, line width=0.7pt},
           stage/.style={font=\footnotesize\itshape},
         }
+        % The caption of a table is below it, so two floats need more room between them than the default.
+        \setlength{\floatsep}{20pt plus 2pt minus 2pt}
         % Let a page take up to three floats and little text, and keep a page of floats for when they fill it.
         \setcounter{topnumber}{3}
         \setcounter{bottomnumber}{2}
@@ -162,6 +165,8 @@ The population prior, which we describe in the [*Amortization*](#sec-amortizatio
 Because the model states how the availability acts on the sales, it can also answer what-if questions, such as how much a series would sell with a full shelf on every day. A decision maker asks the same kind of question about other actions, for instance when we run a promotion or change a discount. Each of these is a question about an intervention, and we would expect a reliable answer only from a model that states how the corresponding input acts on the sales.
 
 We stress this point because forecast accuracy is often not the most important thing for a decision maker. A forecast serves a decision, such as an order policy, and to optimize a policy we need to know how the sales respond to it. LightGBM and Chronos-2 can take a different availability as an input too, but neither has a component that specifies how the availability acts on the sales. We compare the three in the [*Counterfactuals*](#sec-counterfactuals) section, for the one intervention that this study checks, the availability.
+
+**Remark:** A prior-data fitted network as in Müller et al. (2022) returns predictions and no parameters. With a prior meant to cover many datasets it is therefore in the position of LightGBM and Chronos-2 for a what-if question, unless it is trained on simulated interventions to predict their effect, as Do-PFN ([Robertson et al., 2025](https://arxiv.org/abs/2506.06039)) is for tabular data. A network that returns the posterior of a model, such as ours or one trained with `pymc-pfn-core`, needs no such training when the model states the effect, as the network only replaces the fit.
 
 We want to answer six questions. The [*Results*](#sec-results) section takes them in the same order, each in the subsection named in parentheses:
 
@@ -578,13 +583,27 @@ For example, the series `63::117` has no stock from 2024-06-18 to 2024-06-21. On
 
 The gap between the two forecasts is the model's estimate of the demand that a stockout leaves unserved, and the demand forecast is the one a planner should order against. Keep in mind, however, that the dataset does not record the demand, so this gap rests on the model assumptions and is not a measured loss.
 
-Do LightGBM and Chronos-2 give the same answer? Both read the availability as an input, so we can ask them the same question. Since the availability of the forecast days is not known in advance, we now compare two scenarios that a planner could actually run, for the cold series with $28$ days of context: the plan, and an availability of $1$ on every forecast day. Each method uses one model for both scenarios:
+Do LightGBM and Chronos-2 give the same answer? Both read the availability as an input, so we can ask them the same question. Each method uses one model for every scenario:
 
 - For the network, only the availability factor $f_{t,s}$ changes, and it is $1$ at full availability.
 - For LightGBM, we use the model trained on the recorded availability, as it is the one that reads the availability of each forecast day. The LightGBM model behind the scores is trained on the plan, and it reads the mean availability of the week before a day instead.
 - For Chronos-2, we use the version with covariates and cross-learning that repeats the last inputs of the warm series, and we set the availability of every cold series to $1$.
 
-We cannot score a counterfactual, as the dataset does not record the demand. There is one check that needs no demand, though: if the stock limits the sales, more stock cannot lower them. We define the **lift** of a series as the relative change of its expected sales over the $14$ days when we go from the plan to full availability, where the expected sales of a day are the mean of its $19$ forecast quantiles. @fig-counterfactual shows one series and the lift of every cold series, and @tbl-lift summarizes the lifts.
+@fig-demand-methods repeats the six series of @fig-demand for the three methods, each with its forecast under the recorded availability and its forecast at an availability of $1$.
+
+::: {#fig-demand-methods}
+{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-demand-methods >}}
+
+The six cold series of @fig-demand (rows) for the network, LightGBM and Chronos-2 (columns), at origin $76$ with $28$ days of context. In every column, the orange line and band are the mean and the $90\%$ interval of the method's forecast under the recorded availability, and the green ones are those of its forecast at an availability of $1$. The black line is the sales and the blue line the recorded availability (right axis). The first column repeats @fig-demand.
+:::
+
+On the days without stock, LightGBM behaves like the model and Chronos-2 does not. Over the $13$ such days of the six series, the mean forecast of LightGBM goes from $0.4$ units per day under the recorded availability to $4.9$ at an availability of $1$, close to the network's $0.2$ and $4.7$. The forecast of Chronos-2 stays near $4.6$ units per day in both scenarios, although the stores sold $0.07$ units per day on these days.
+
+On the days with a full shelf, LightGBM differs from the model. The two forecasts of the network coincide there, and those of LightGBM do not: on $25$ of the $28$ such days of the six series, its forecast at an availability of $1$ is the lower one, although the availability of the day is the same in both scenarios. The difference can only come from the availability of the other forecast days, which LightGBM also reads, and @tbl-lift-split measures this effect.
+
+We cannot score a counterfactual, as the dataset does not record the demand. There is one check that needs no demand, though: if the stock limits the sales, more stock cannot lower them. Over all the cold series, from the recorded availability to an availability of $1$, LightGBM lowers the $14$-day forecast of $34.5\%$ to $61.5\%$ of the series, depending on the origin, and Chronos-2 that of $22.5\%$ to $43.5\%$. The network lowers none, as its availability factor rises with the availability.
+
+Since the availability of the forecast days is not known in advance, we now apply this check to two scenarios that a planner could actually run, for the cold series with $28$ days of context: the plan, and an availability of $1$ on every forecast day. We define the **lift** of a series as the relative change of its expected sales over the $14$ days when we go from the plan to full availability, where the expected sales of a day are the mean of its $19$ forecast quantiles. @fig-counterfactual shows one series and the lift of every cold series, and @tbl-lift summarizes the lifts.
 
 ::: {#fig-counterfactual}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-counterfactual >}}
@@ -619,7 +638,7 @@ The lift at full availability of the cold series, with $28$ days of context. Bol
 
 :::
 
-Only the model behaves as we expect from business intuition. Its lift is never negative at any origin, and it grows as the plan falls, which is just the shape of the availability factor: the lower the planned availability, the more sales a full shelf adds. LightGBM, in contrast, lowers its forecast for $83.5\%$ to $94.0\%$ of the series, and more so for the series with a low plan.
+Only the model behaves as we expect from business intuition. Its lift is never negative at any origin, and it grows as the plan falls, which is just the shape of the availability factor: the lower the planned availability, the more sales a full shelf adds. LightGBM, in contrast, lowers its forecast for $83.5\%$ to $94.0\%$ of the series, and more so for the series with a low plan. This share starts from the plan and the $34.5\%$ to $61.5\%$ above start from the recorded availability, so the two are not the same number.
 
 Chronos-2 lies in between, as its lifts are mostly positive but much smaller than those of the network. Even the series whose plan is already $1$ get a lift between $-5.1\%$ and $1.5\%$, which can only come from the other cold series that Chronos-2 reads with them.
 
@@ -724,7 +743,7 @@ As next steps, we plan the following:
 5. Run harder tests, such as holding out whole products, tuning LightGBM at every origin and giving it the availability of the context days.
 6. Add the price as an input of the model, so that the posterior of a new series also gives its price elasticity.
 
-All the numbers come from commit `35946d7` of the [repository](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast), except the counterfactual forecasts, which come from commit `6159abf` for the network and LightGBM and from commit `9e1bec1` for Chronos-2. After the runs we renamed the refit in the stored tables from `svi` to `svi (population prior)`. The [notebook](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/notebooks/amortized_cold_start.ipynb) of the repository reports every method and every comparison.
+All the numbers come from commit `35946d7` of the [repository](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast), except the counterfactual forecasts, which come from commit `26b0682`. After the runs we renamed the refit in the stored tables from `svi` to `svi (population prior)`. The [notebook](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/notebooks/amortized_cold_start.ipynb) of the repository reports every method and every comparison.
 
 # References {.unnumbered}
 
@@ -742,6 +761,7 @@ All the numbers come from commit `35946d7` of the [repository](https://github.co
 - PyMC Labs. [`pymc-pfn-core`](https://github.com/pymc-labs/pymc-pfn-core).
 - Radev, S. T., et al. (2020). [*BayesFlow: Learning Complex Stochastic Models With Invertible Neural Networks*](https://arxiv.org/abs/2003.06281).
 - Radev, S. T., et al. (2023). [*BayesFlow: Amortized Bayesian Workflows With Neural Networks*](https://joss.theoj.org/papers/10.21105/joss.05702). Journal of Open Source Software.
+- Robertson, J., et al. (2025). [*Do-PFN: In-Context Learning for Causal Effect Estimation*](https://arxiv.org/abs/2506.06039).
 - Wang, Y., et al. (2025). [*FreshRetailNet-50K: A Stockout-Annotated Censored Demand Dataset for Latent Demand Recovery and Forecasting in Fresh Retail*](https://arxiv.org/abs/2505.16319).
 
 # Appendix {#sec-appendix .unnumbered}
