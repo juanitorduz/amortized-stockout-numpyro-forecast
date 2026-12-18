@@ -51,7 +51,7 @@ The verdicts compare amortized with another method on the same cold series, with
 
 This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later: `counterfactual` last ran at commit `6159abf`, and `counterfactual_chronos` at commit `9e1bec1`. After the runs, the label of the SVI refit in the stored tables was renamed from `svi` to `svi (population prior)`, and to `svi (base prior)` in the rows of the refit with the base prior. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the white paper are in `docs/`.
+The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later, `counterfactual` and `counterfactual_chronos`, which last ran at commit `26b0682`. After the runs, the label of the SVI refit in the stored tables was renamed from `svi` to `svi (population prior)`, and to `svi (base prior)` in the rows of the refit with the base prior. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the white paper are in `docs/`.
 
 ## Reproduce
 

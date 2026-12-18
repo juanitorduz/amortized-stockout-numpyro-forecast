@@ -159,7 +159,8 @@ Four mechanical rules hold everywhere:
 - Check every page of the render with `uv run python docs/white_paper/v1/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
 - The paper names a section as "the [*Amortization*](#sec-amortization) section", with a link. A heading that starts with "The" loses its article in the mention ("the *Availability Factor* section").
 - Accuracy is one dimension of the comparison, next to what we can read from the parameters of a method and to how it answers a question about an intervention. A verdict is about accuracy alone, so do not write that a method "wins".
-- The paper opens with an abstract (`abstract:` in the header): one paragraph with the problem, the method, the results with their limits and the takeaway. The cap of four sentences per paragraph does not apply to it.
+- The paper opens with an abstract (`abstract:` in the header): one paragraph that opens with what we study ("We study ..."), and then gives the need behind it, the results with their limits and the takeaway. The cap of four sentences per paragraph does not apply to it.
+- The caption of a table is below the table, as that of a figure (`tbl-cap-location: bottom`).
 - The paper has an unnumbered *References* section before the *Appendix*, with one line per source that the text cites. Check the first author of every reference against its source.
 - The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
 
