@@ -6,9 +6,13 @@ Run from the repository root:
     uv run python docs/white_paper/v1/check_numbers.py --tables   # print the lines of every table
     uv run python docs/white_paper/v1/check_numbers.py --pages    # blank gap of every page of the PDF
 
-A number that stays in the prose has one `check` with the value as printed. A table is built here
-as the lines of a LaTeX tabular, and the paper must hold each line as built: paste the output of
-`--tables` into the source, never type a row. `--pages` needs `pdftoppm` (poppler).
+A number that stays in the prose has one `check` with the value as printed and its `quote`: the
+fragment of the source of the paper that prints the value, copied verbatim with its math markup.
+The quote is a tuple when the paper prints the value in several places, and it is the wording when
+the paper prints a word instead of a number ("never", "most"). The paper must hold each fragment
+exactly once, or `times` times, so an edit of a number in the prose fails here. A table is built
+here as the lines of a LaTeX tabular, and the tabular of the paper must equal these lines: paste
+the output of `--tables` into the source, never type a row. `--pages` needs `pdftoppm` (poppler).
 """
 
 import json
@@ -17,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from datetime import date, timedelta
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
@@ -26,15 +32,19 @@ from scipy.special import expit
 from scipy.stats import spearmanr
 
 PAPER = Path("docs/white_paper/v1/amortized-stockout-numpyro-forecast-v1.qmd")
+TEXT = PAPER.read_text()
 ORIGINS = (34, 48, 62, 76)
 CONTEXTS = (3, 7, 14, 28)
 REPEATED = "Chronos-2 + covariates + cross-learning, last inputs repeated"
 AHEAD = "Chronos-2 + covariates + cross-learning, inputs ahead"
-LOCAL = ("AutoETS", "AutoTheta", "HistoricAverage", "Naive", "SeasonalNaive")
 REFIT = "svi (population prior)"
 BASE = "svi (base prior)"
 FIGURE = ("amortized", REFIT, BASE, "LightGBM", REPEATED, AHEAD)
 CHECKS = 0
+SKIPPED: list[str] = []
+FAILED: list[str] = []
+# A lift is in percent. A plan of exactly 1 gives 0, which another summation order turns into -1e-16.
+NEGATIVE = pl.col("lift") < -1e-9
 
 
 def blank_gaps(pdf: Path, resolution: int = 50) -> list[float]:
@@ -87,14 +97,25 @@ def summary(origin: int, name: str) -> dict:
     return json.loads((Path("results") / f"origin_{origin}" / name).read_text())
 
 
-def check(claim: str, computed: object, printed: object) -> None:
-    """Compare a computed value with the value as the paper prints it, and count the check."""
+def check(
+    claim: str, computed: object, printed: object, quote: str | tuple[str, ...], times: int = 1
+) -> None:
+    """Compare a computed value with the printed one and with the text of the paper that prints it.
+
+    The paper must hold every fragment of the quote exactly `times` times. A check that fails is
+    listed and the run goes on, so that one run shows every number to read again.
+    """
     global CHECKS
     CHECKS += 1
-    if computed != printed:
-        msg = f"{claim}: computed {computed}, printed {printed}"
-        raise AssertionError(msg)
-    print(f"ok  {claim}: {printed}")
+    errors = [f"computed {computed}, printed {printed}"] if computed != printed else []
+    if "--tables" not in sys.argv:  # the tables are printed before the prose is final
+        errors += [
+            f"the paper holds {TEXT.count(fragment)} times, not {times}: {fragment}"
+            for fragment in ((quote,) if isinstance(quote, str) else quote)
+            if TEXT.count(fragment) != times
+        ]
+    FAILED.extend(f"{claim}: {error}" for error in errors)
+    print(f"{'FAIL' if errors else 'ok  '}  {claim}: {printed}")
 
 
 def span(values: list[float], digits: int) -> tuple[float, float]:
@@ -125,12 +146,6 @@ def percents(method: str, reference: str, k: str, information: str = "planned") 
     return [
         round(comparison(o, method, reference, k, information, "unique_id")[0], 1) for o in ORIGINS
     ]
-
-
-def cell(origin: int, reference: str) -> str:
-    """Return a cell of the first verdict table of the paper as it was printed."""
-    percent, series = comparison(origin, "amortized", reference, "all", "planned", "unique_id")
-    return f"{percent:+.1f}% ({series})"
 
 
 def verdicts_of(reference: str, information: str, cluster: str) -> list[str]:
@@ -206,52 +221,70 @@ panel = {o: summary(o, "panel.json") for o in ORIGINS}
 
 # Introduction, Methods and The Dataset
 check(
-    "refit, one series (s)", span([timings[o]["1_series"]["svi"] for o in ORIGINS], 1), (2.3, 3.2)
+    "refit, one series (s)",
+    span([timings[o]["1_series"]["svi"] for o in ORIGINS], 1),
+    (2.3, 2.7),
+    "takes between $2.3$ and $2.7$ seconds",
 )
 check(
-    "the network against the refit (%)",
-    percents("amortized", REFIT, "all"),
-    [-0.9, -1.7, -0.9, -0.4],
+    "the network against the refit, series resampled",
+    verdicts_of(REFIT, "planned", "unique_id"),
+    ["better", "better", "better", "better"],
+    'With the series resampled, the verdict is "better" at every origin',
 )
 check(
     "series, warm, cold",
     {(panel[o]["series"], panel[o]["warm"], panel[o]["cold"]) for o in ORIGINS},
     {(1_000, 800, 200)},
+    (
+        "we keep the $1{,}000$ series with the highest sales before that date, as in",
+        "The $800$ **warm** series keep their whole history, and the $200$ **cold** series",
+    ),
 )
-check("warm fit (steps)", {summary(o, "warm.json")["steps"] for o in ORIGINS}, {60_000})
-check("warm fit (s)", span([summary(o, "warm.json")["seconds"] for o in ORIGINS], 0), (118, 184))
+check(
+    "warm fit (steps)",
+    {summary(o, "warm.json")["steps"] for o in ORIGINS},
+    {60_000},
+    "which takes $60{,}000$ steps",
+)
 check(
     "contexts, days ahead",
     {(tuple(config[o]["contexts"]), config[o]["horizon"]) for o in ORIGINS},
     {(CONTEXTS, 14)},
+    ("average it over $k = 3$, $7$, $14$ and $28$", "on which we forecast the next $14$ days"),
 )
 check(
     "days below half availability (%)",
     span([100 * panel[o]["share_days_availability_below_half"] for o in ORIGINS], 0),
     (13, 19),
+    r"below one half on $13\%$ to $19\%$ of the days",
 )
-check("products of the panel", span([panel[o]["products"] for o in ORIGINS], 0), (29, 33))
 check(
-    "series in five products (%)",
-    span([100 * panel[o]["share_of_series_in_top_five_products"] for o in ORIGINS], 0),
-    (76, 81),
+    "commit of the tables",
+    {config[o]["commit"][:7] for o in ORIGINS},
+    {"0c80db1"},
+    "All the numbers come from commit `0c80db1`",
 )
-check("commit of the tables", {config[o]["commit"][:7] for o in ORIGINS}, {"35946d7"})
 check(
     "median sales of a series per day, rounded",
     {round(panel[o]["scale_quantiles"]["median"]) for o in ORIGINS},
     {5},
+    "A typical warm series sells about $5$ units per day",
 )
 check(
     "days with zero sales (%)",
     span([100 * panel[o]["share_zero_sales_days"] for o in ORIGINS], 1),
     (1.2, 1.4),
+    r"only $1.2\%$ to $1.4\%$ of the days in the panel have zero sales",
 )
 check(
     "constant of the noise scale",
     float(found(r"BASAL_NOISE = ([0-9.]+)", Path("src/model.py").read_text())),
     0.02,
+    r"\underbrace{0.02}_{\text{constant}}",
 )
+DATASET = (50_000, 898, 865, 90, "2024-03-28", "2024-06-25")
+dataset_row = DATASET
 try:
     from huggingface_hub import hf_hub_download
 
@@ -269,33 +302,27 @@ try:
         pl.col("dt").min().alias("first"),
         pl.col("dt").max().alias("last"),
     )
-    check(
-        "the dataset", dataset.collect().row(0), (50_000, 898, 865, 90, "2024-03-28", "2024-06-25")
-    )
-except OSError as error:  # the dataset is not in the local cache
-    print(f"--  the dataset: not checked ({type(error).__name__})")
+    dataset_row = dataset.collect().row(0)
+except OSError:  # the dataset is not in the local cache: only the text of the paper is checked
+    SKIPPED.append("FreshRetailNet-50K is not in the local cache")
 check(
-    "methods of the notebook",
-    {
-        table(o, "scores_series.parquet")
-        .filter(pl.col("k").is_in(CONTEXTS), pl.col("dynamics") != "fitted")
-        .select("method", "dynamics")
-        .n_unique()
-        for o in ORIGINS
-    },
-    {13},
+    "the dataset",
+    dataset_row,
+    DATASET,
+    (
+        "contains $50{,}000$ daily sales series",
+        "from $898$ stores. Each series covers $90$ days, from 2024-03-28 to 2024-06-25",
+        "of the $865$ products in the dataset",
+    ),
 )
 
 # Model Specification and Amortization
-floors = []
 ratios = []
 level_coverage = []
 distances = []
 simulated = []
 for o in ORIGINS:
     reported = pl.col("dynamics") == config[o]["dynamics"][0]
-    prior = table(o, "prior.parquet").filter(reported)
-    floors.append(100 * expit(prior.filter(pl.col("coordinate") == "logit_floor")["loc"].item()))
     recovery = table(o, "recovery.parquet").filter(
         pl.col("truth") == "base", pl.col("parameter") == "drift_scale"
     )
@@ -318,11 +345,13 @@ check(
     "factor at origin 76, population prior: no stock and half availability (%)",
     [round(factor(*medians["loc"], a), 1) for a in (0.0, 0.5)],
     [4.9, 70.7],
+    r"sells $4.9\%$ of the demand and a day with half availability sells $70.7\%$",
 )
 check(
     "factor at origin 76, base prior: no stock and half availability (%)",
     [round(factor(*medians["base_loc"], a), 1) for a in (0.0, 0.5)],
     [8.7, 81.3],
+    r"under the base prior these numbers are $8.7\%$ and $81.3\%$",
 )
 check(
     "unknowns of a new series",
@@ -331,8 +360,14 @@ check(
         for o in ORIGINS
     },
     {20},
+    "For a new series there are $20$ unknown quantities",
 )
-check("fitted over true step scale", span(ratios, 2), (0.18, 0.31))
+check(
+    "fitted over true step scale",
+    span(ratios, 2),
+    (0.18, 0.31),
+    "$0.18$ to $0.31$ times the true value",
+)
 check(
     "simulated series",
     {
@@ -340,36 +375,48 @@ check(
         for o in ORIGINS
     },
     {(4_096, 28, 114_688)},
+    r"$28 \times 4{,}096 = 114{,}688$ series",
 )
 check(
     "training of one network (min)",
     span([training[o]["training_seconds_alone"] / 60 for o in ORIGINS], 0),
     (9, 9),
+    "which takes about $9$ minutes on a laptop",
 )
-check("coverage of the true demand level (%)", span(level_coverage, 1), (88.6, 91.2))
-check("distance of the real contexts", span(distances, 3), (0.118, 0.251))
-check("largest distance of a simulated set", round(max(simulated), 3), 0.073)
-
-# Results: the table
-printed = {
-    REFIT: ["-0.9% (better)", "-1.7% (better)", "-0.9% (better)", "-0.4% (not worse)"],
-    "LightGBM": ["-17.5% (better)", "-0.5% (undecided)", "+2.3% (undecided)", "-9.9% (better)"],
-    AHEAD: ["+3.6% (worse)", "-9.9% (better)", "-9.0% (better)", "-6.4% (better)"],
-    REPEATED: ["+2.4% (undecided)", "-14.5% (better)", "-5.9% (better)", "-6.4% (better)"],
-}
-for reference, cells in printed.items():
-    check(f"table, amortized against {reference}", [cell(o, reference) for o in ORIGINS], cells)
+check(
+    "coverage of the true demand level (%)",
+    span(level_coverage, 1),
+    (88.8, 91.0),
+    r"in $88.8\%$ to $91.0\%$ of the series",
+)
+check(
+    "distance of the real contexts",
+    span(distances, 3),
+    (0.116, 0.255),
+    "at a distance of $0.116$ to $0.255$ from the simulated ones",
+)
+check(
+    "largest distance of a simulated set",
+    round(max(simulated), 3),
+    0.073,
+    "at most $0.073$ apart",
+)
 
 # Introduction: the findings in words
 check(
     "population prior, three days, rounded (%)",
     span(percents(REFIT, BASE, "3"), 0),
     (-20, -17),
+    (
+        r"lowers the forecast error of the refit by $17\%$ to $20\%$",
+        r"a forecast error $17\%$ to $20\%$ lower",
+    ),
 )
 check(
     "origins where amortized is better than LightGBM",
     verdicts_of("LightGBM", "planned", "unique_id").count("better"),
     2,
+    ("better than LightGBM at two of the four dates and undecided at the other two",),
 )
 check(
     "origins where amortized is better than both versions of Chronos-2",
@@ -382,22 +429,22 @@ check(
         )
     ),
     3,
-)
-
-# Results: the figure
-highest_34 = (
-    score_by_context(34).sort("crps", descending=True).group_by("k", maintain_order=True).first()
+    (
+        "better than Chronos-2 at three dates but not at the earliest one",
+        "better than both versions at origins $48$, $62$ and $76$",
+    ),
 )
 check(
-    "origin 34: the highest of the six lines at every context length",
-    set(highest_34["method"]),
-    {"LightGBM"},
+    "amortized against the two versions of Chronos-2, origins 48, 62 and 76 (%)",
+    span([v for m in (AHEAD, REPEATED) for v in percents("amortized", m, "all")[1:]], 1),
+    (-14.6, -6.0),
+    r"by $6.0\%$ to $14.6\%$, and these verdicts do hold",
 )
-lowest_62 = score_by_context(62).sort("crps").group_by("k", maintain_order=True).first()
 check(
-    "origin 62: context lengths where LightGBM is the lowest of the six lines",
-    sorted(lowest_62.filter(pl.col("method") == "LightGBM")["k"].to_list()),
-    [3, 7],
+    "amortized against the two versions of Chronos-2 at origin 34",
+    [verdicts_of(m, "planned", "unique_id")[0] for m in (AHEAD, REPEATED)],
+    ["worse", "undecided"],
+    "it is not better than either version, and it is worse than the version with the inputs ahead",
 )
 
 # Results: the text
@@ -405,49 +452,59 @@ check(
     "the network against the refit, products resampled",
     verdicts_of(REFIT, "planned", "product_id"),
     ["not worse"] * 4,
+    'With the products resampled it is "not worse" at all four origins',
 )
 check(
-    "the network against the refit, realized (%)",
-    span(percents("amortized", REFIT, "all", "realized"), 1),
-    (-0.2, 0.6),
+    "the network against the refit, realized: largest difference (%)",
+    max(abs(v) for v in percents("amortized", REFIT, "all", "realized")),
+    0.6,
+    r"the two scores are at most $0.6\%$ apart",
 )
 check(
     "the network against the refit, realized, series resampled",
     verdicts_of(REFIT, "realized", "unique_id"),
     ["not worse"] * 4,
+    'With the series resampled it is "not worse" at every origin',
 )
 check(
     "the network against the refit, realized, products resampled: undecided origins",
     verdicts_of(REFIT, "realized", "product_id").count("undecided"),
-    3,
+    2,
+    "with the products resampled it is undecided at two origins",
 )
 check(
     "amortized against LightGBM, products resampled: better origins",
     verdicts_of("LightGBM", "planned", "product_id").count("better"),
     0,
-)
-methods = set(table(76, "scores_series.parquet")["method"].unique())
-check(
-    "local models, and versions of Chronos-2",
-    (len(methods & set(LOCAL)), sum(m.startswith("Chronos-2") for m in methods)),
-    (5, 4),
+    'the network is then not "better" than LightGBM at any origin',
 )
 check(
     "population prior, mean (%)",
     span(percents(REFIT, BASE, "all"), 1),
     (-10.1, -3.5),
+    r"by $3.5\%$ to $10.1\%$ on the mean over the context lengths",
 )
 check(
     "population prior, three days (%)",
     span(percents(REFIT, BASE, "3"), 1),
     (-20.0, -16.8),
+    r"lowers the score of the refit by $16.8\%$ to $20.0\%$",
 )
 check(
-    "population prior, origin 34, 14 and 28 days (%)",
-    [round(comparison(34, REFIT, BASE, k, "planned", "unique_id")[0], 1) for k in ("14", "28")],
-    [3.7, 1.9],
+    "population prior, origin 34: it is worse with 14 and 28 days",
+    min(comparison(34, REFIT, BASE, k, "planned", "unique_id")[0] for k in ("14", "28")) > 0,
+    True,
+    (
+        "the population prior makes the forecast worse there with $14$ and $28$ days of context",
+        "it made the forecast worse with $14$ and $28$ days of context",
+    ),
 )
-check("days after the step at origin 34", panel[34]["post_launch_days_before_origin"], 4)
+check(
+    "days after the step at origin 34",
+    panel[34]["post_launch_days_before_origin"],
+    4,
+    ("which is only $4$ days later", "a fit that saw only $4$ days after it"),
+)
 no_history = {}
 for o in ORIGINS:
     scores = table(o, "scores_series.parquet").filter(
@@ -456,46 +513,38 @@ for o in ORIGINS:
         pl.col("dynamics").is_in([config[o]["dynamics"][0], "none"]),
     )
     mean = dict(scores.group_by("method").agg(pl.col("crps").mean()).iter_rows())
-    no_history[o] = mean["prior"] > mean["population"]
+    no_history[o] = (mean["prior"], mean["population"])
 check(
     "no history: the population prior is behind the warm sales",
-    no_history,
-    dict.fromkeys(ORIGINS, True),
+    [no_history[o][0] > no_history[o][1] for o in ORIGINS],
+    [True] * 4,
+    "Under planned availability it does not beat the empirical sales distribution of the warm series at any origin",
 )
-check("lowest endpoint at origin 62", endpoint(62)["method"][0], "LightGBM")
 check(
-    "amortized against LightGBM, three days (%)",
-    percents("amortized", "LightGBM", "3"),
-    [-17.8, 6.8, 4.9, -12.1],
+    "lowest endpoint at origin 62",
+    endpoint(62)["method"][0],
+    "LightGBM",
+    ("In fact, LightGBM has the lowest score of all methods at origin $62$",),
 )
 check(
     "amortized against LightGBM, three days, series resampled",
     [comparison(o, "amortized", "LightGBM", "3", "planned", "unique_id")[1] for o in ORIGINS],
     ["better", "worse", "worse", "better"],
+    "the network is better at origins $34$ and $76$ and worse at origins $48$ and $62$",
 )
 check(
     "amortized against LightGBM, three days, products resampled",
     {comparison(o, "amortized", "LightGBM", "3", "planned", "product_id")[1] for o in ORIGINS},
     {"undecided"},
+    "None of these verdicts holds once we resample the products",
 )
-not_better = {}
-verdicts = []
-for o in ORIGINS:
-    comparisons = table(o, "comparisons.parquet")
-    verdicts += comparisons["verdict"].to_list()
-    local = comparisons.filter(
-        pl.col("method") == "amortized",
-        pl.col("reference").is_in(LOCAL),
-        pl.col("information") == "planned",
-        pl.col("cluster") == "unique_id",
-    )
-    not_better[o] = local.filter(pl.col("verdict") != "better").height
+verdicts = [v for o in ORIGINS for v in table(o, "comparisons.parquet")["verdict"]]
 check(
-    "local models, series resampled: comparisons that are not better",
-    not_better,
-    {34: 2, 48: 0, 62: 0, 76: 0},
+    "verdicts, and worse verdicts",
+    (len(verdicts), verdicts.count("worse")),
+    (928, 21),
+    'counts the $928$ verdicts of the study and lists every "worse" one: $21$ of them',
 )
-check("verdicts, and worse verdicts", (len(verdicts), verdicts.count("worse")), (928, 20))
 check(
     "worse verdicts where amortized is the method",
     sum(
@@ -504,7 +553,8 @@ check(
         .height
         for o in ORIGINS
     ),
-    18,
+    19,
+    "The network is the worse method in $19$ of the $21$",
 )
 cold = {
     o: set(
@@ -514,15 +564,31 @@ cold = {
     )
     for o in ORIGINS
 }
-check("cold series per origin", {len(ids) for ids in cold.values()}, {200})
+check(
+    "cold series per origin",
+    {len(ids) for ids in cold.values()},
+    {200},
+    "the results are for the $200$ cold series of each origin",
+)
 shared = [len(cold[a] & cold[b]) for i, a in enumerate(ORIGINS) for b in ORIGINS[i + 1 :]]
-check("cold series shared by two origins", (min(shared), max(shared)), (36, 63))
+check(
+    "cold series shared by two origins",
+    (min(shared), max(shared)),
+    (36, 63),
+    "two origins share only $36$ to $63$ of them",
+)
 data_source = Path("src/data.py").read_text()
-check("days of the plan", int(found(r"PLAN_WINDOW = (\d+)", data_source)), 7)
+check(
+    "days of the plan",
+    int(found(r"PLAN_WINDOW = (\d+)", data_source)),
+    7,
+    "the mean availability over the last $7$ days of the context",
+)
 check(
     "quantile levels of the score",
     "QUANTILES = tuple(round(0.05 * i, 2) for i in range(1, 20))" in data_source,
     True,
+    r"from $19$ quantiles of each forecast, from the $5\%$ to the $95\%$ level",
 )
 check(
     "margin of the verdict",
@@ -533,14 +599,15 @@ check(
         )
     ),
     0.02,
+    r"below $+2\%$ of the other method's score",
 )
 check(
-    "worse verdicts per origin",
-    [table(o, "comparisons.parquet").filter(pl.col("verdict") == "worse").height for o in ORIGINS],
-    [11, 5, 4, 0],
+    "worse verdicts at origin 34",
+    table(34, "comparisons.parquet").filter(pl.col("verdict") == "worse").height,
+    11,
+    "$21$ of them, $11$ at origin $34$",
 )
 inside = 0
-wide = []
 narrow = []
 for o in ORIGINS:
     by_third = coverage(o, "tercile")
@@ -550,8 +617,6 @@ for o in ORIGINS:
         .select(pl.col("coverage").sum())
         .item()
     )
-    if o in (48, 62):
-        wide += (100 * by_third.filter(pl.col("k") == 3)["coverage"]).to_list()
     narrow += (
         100
         * coverage(o, "stratum").filter(pl.col("k") == 28, pl.col("stratum") == "below half")[
@@ -559,30 +624,37 @@ for o in ORIGINS:
         ]
     ).to_list()
 check(
-    "combinations with coverage inside 85% to 95%", (inside, len(ORIGINS) * len(CONTEXTS)), (5, 16)
-)
-check("coverage with three days, origins 48 and 62 (%)", span(wide, 0), (96, 99))
-check("coverage below half availability, 28 days (%)", span(narrow, 0), (25, 57))
-check(
-    "network, 200 series (s)",
-    span([timings[o]["200_series"]["amortized"] for o in ORIGINS], 2),
-    (0.51, 0.56),
+    "combinations with coverage inside 85% to 95%",
+    (inside, len(ORIGINS) * len(CONTEXTS)),
+    (6, 16),
+    r"pass in only $6$ of the $4 \times 4 = 16$ cases",
 )
 check(
-    "refit, 200 series (s)",
-    span([timings[o]["200_series"]["svi"] for o in ORIGINS], 1),
-    (34.9, 36.5),
+    "coverage below half availability, 28 days (%)",
+    span(narrow, 1),
+    (26.4, 56.5),
+    r"they contain only $26.4\%$ to $56.5\%$ of the sales",
+)
+check(
+    "network and refit, 200 series: median of the origins (s)",
+    [
+        round(float(np.median([timings[o]["200_series"][m] for o in ORIGINS])), digits)
+        for m, digits in (("amortized", 1), ("svi", 0))
+    ],
+    [0.5, 35],
+    "about half a second instead of about $35$ seconds",
+    times=3,
 )
 check(
     "refit over network, 200 series: more than 60 times at every origin",
     min(timings[o]["200_series"]["svi"] / timings[o]["200_series"]["amortized"] for o in ORIGINS)
     > 60,
     True,
+    "more than $60$ times faster than the refit",
 )
 once = {
     o: training[o]["simulation_seconds"] + training[o]["training_seconds_alone"] for o in ORIGINS
 }
-check("simulation and training (s)", span(list(once.values()), 0), (546, 585))
 single = [
     once[o] / (timings[o]["1_series"]["svi"] - timings[o]["1_series"]["amortized"])
     for o in ORIGINS
@@ -591,19 +663,15 @@ batch = [
     200 * once[o] / (timings[o]["200_series"]["svi"] - timings[o]["200_series"]["amortized"])
     for o in ORIGINS
 ]
-check("break-even, one at a time", span(single, 0), (190, 272))
 check(
-    "break-even, batches of 200 (rounded to 100)",
-    span([round(b, -2) for b in batch], 0),
-    (3_100, 3_400),
+    "networks per score",
+    {config[o]["network_seeds"] for o in ORIGINS},
+    {5},
+    "is the mean over five networks",
 )
-check("networks per score", {config[o]["network_seeds"] for o in ORIGINS}, {5})
 
 
 # The offset of the intervals, the stockout days and the counterfactuals
-CHRONOS_SHOWN = REPEATED
-
-
 def pooled(origin: int, information: str, method: str) -> tuple[float, float]:
     """Return the coverage of one method over all days and its nominal level, in percent."""
     primary = summary(origin, "config.json")["dynamics"][0]
@@ -624,34 +692,16 @@ def pooled(origin: int, information: str, method: str) -> tuple[float, float]:
 
 
 check(
-    "coverage over all days, planned (%)",
-    span([pooled(o, "planned", "amortized")[0] for o in ORIGINS], 1),
-    (88.8, 94.2),
-)
-check(
     "nominal coverage, planned (%)",
     span([pooled(o, "planned", "amortized")[1] for o in ORIGINS], 1),
     (91.0, 91.5),
-)
-check(
-    "coverage of Chronos-2, last inputs repeated (%)",
-    span([pooled(o, "planned", REPEATED)[0] for o in ORIGINS], 1),
-    (89.8, 93.1),
-)
-check(
-    "coverage of LightGBM (%)",
-    span([pooled(o, "planned", "LightGBM")[0] for o in ORIGINS], 1),
-    (66.9, 81.7),
+    r"between $91.0\%$ and $91.5\%$ for the network",
 )
 check(
     "largest offset from the nominal coverage (points)",
     round(max(abs(c - n) for c, n in (pooled(o, "planned", "amortized") for o in ORIGINS)), 1),
-    3.2,
-)
-check(
-    "coverage over all days, realized (%)",
-    span([pooled(o, "realized", "amortized")[0] for o in ORIGINS], 1),
-    (93.4, 97.9),
+    3.1,
+    "off their nominal level by at most $3.1$ points",
 )
 below_share = []
 for o in ORIGINS:
@@ -665,7 +715,12 @@ for o in ORIGINS:
         * cells.filter(pl.col("stratum") == "below half").select(pl.col("cells").sum()).item()
         / cells.select(pl.col("cells").sum()).item()
     )
-check("forecast days below half availability (%)", span(below_share, 0), (6, 9))
+check(
+    "forecast days below half availability (%)",
+    span(below_share, 0),
+    (6, 9),
+    r"which are $6\%$ to $9\%$ of the forecast days",
+)
 
 
 def lifts(origin: int) -> pl.DataFrame:
@@ -703,64 +758,43 @@ check(
     "context of the counterfactuals",
     {lift[o].group_by("method").len()["len"].unique().item() for o in ORIGINS},
     {200},
-)
-check(
-    "network, median lift (%)",
-    span(per_origin("amortized", pl.col("lift").median()), 1),
-    (3.0, 7.8),
+    "shows one series and the lift of every cold series",
 )
 check(
     "network, median lift below a plan of 80% (%)",
     span(per_origin("amortized", low), 1),
-    (14.4, 21.9),
+    (15.1, 21.6),
+    (r"it rises by a median of $15.1\%$ to $21.6\%$", r"is $15.1\%$ to $21.6\%$ for the network"),
 )
 check(
-    "network, share of negative lifts",
-    max(per_origin("amortized", (pl.col("lift") < 0).mean())),
-    0.0,
-)
-check(
-    "network, largest lift (%)",
-    span(per_origin("amortized", pl.col("lift").max()), 1),
-    (51.6, 68.2),
-)
-check(
-    "LightGBM, share of negative lifts (%)",
-    span([100 * v for v in per_origin("LightGBM", (pl.col("lift") < 0).mean())], 1),
-    (83.5, 94.0),
-)
-check(
-    "LightGBM, median lift (%)",
-    span(per_origin("LightGBM", pl.col("lift").median()), 1),
-    (-7.2, -2.1),
-)
-check(
-    "LightGBM, median lift below a plan of 80% (%)",
-    span(per_origin("LightGBM", low), 1),
-    (-12.9, -5.5),
-)
-check(
-    "Chronos-2, median lift (%)",
-    span(per_origin(REPEATED, pl.col("lift").median()), 1),
-    (0.4, 1.3),
-)
-check(
-    "Chronos-2, share of negative lifts (%)",
-    span([100 * v for v in per_origin(REPEATED, (pl.col("lift") < 0).mean())], 1),
-    (14.5, 31.5),
-)
-check(
-    "Chronos-2, largest absolute lift with a plan of 1 (%)",
-    round(max(per_origin(REPEATED, pl.col("lift").filter(pl.col("plan") == 1).abs().max())), 1),
-    5.1,
-)
-check(
-    "network and LightGBM, lift with a plan of 1",
-    max(
-        max(per_origin(m, pl.col("lift").filter(pl.col("plan") == 1).abs().max()))
-        for m in ("amortized", "LightGBM")
+    "LightGBM: median lift below a plan of 80%, and no negative lift there (%)",
+    (
+        span(per_origin("LightGBM", low), 1),
+        max(per_origin("LightGBM", (pl.col("lift").filter(pl.col("plan") < 0.8) < -1e-9).sum())),
     ),
-    0.0,
+    ((12.2, 15.8), 0),
+    (
+        r"and $12.2\%$ to $15.8\%$ for LightGBM",
+        r"the model and LightGBM agree on the direction of the effect, as neither lowers its forecast for any of them",
+        r"it agrees with the model on the direction for every series with a planned availability below "
+        r"$80\%$, but it lowers its forecast for some series with a higher plan",
+        "so it agrees with the model on the direction for the series with a low plan but still lowers "
+        "its forecast for some series with a high plan",
+        "and still lowers its forecast for some series with a high planned availability",
+    ),
+)
+check(
+    "LightGBM: series with a negative lift (%), their lowest plan (%) and lowest lift (%)",
+    (
+        span([100 * v for v in per_origin("LightGBM", NEGATIVE.mean())], 1),
+        min(per_origin("LightGBM", pl.col("plan").filter(NEGATIVE).min())) > 0.8,
+        round(-min(per_origin("LightGBM", pl.col("lift").min())), 1),
+    ),
+    ((12.5, 45.0), True, 3.1),
+    (
+        r"lowers its forecast for $12.5\%$ to $45.0\%$ of the series, all of them with a plan above $80\%$",
+        r"None of these forecasts falls by more than $3.1\%$",
+    ),
 )
 examples = table(76, "example_series.parquet")["unique_id"].unique().to_list()
 shown = (
@@ -773,21 +807,9 @@ check(
     "the series of the figure, plan (%)",
     (shown["unique_id"], round(100 * shown["plan"])),
     ("119::117", 79),
+    r"the cold series `119::117` of origin $76$, which has a planned availability of $79\%$",
 )
-check(
-    "the series of the figure, lifts (%)",
-    [
-        round(
-            lift[76]
-            .filter(pl.col("unique_id") == shown["unique_id"], pl.col("method") == m)["lift"]
-            .item(),
-            1,
-        )
-        for m in ("amortized", "LightGBM", REPEATED)
-    ],
-    [12.8, -17.4, 3.1],
-)
-# Second review: signed lifts of Chronos-2, its lift under a low plan, the offsets under realized availability
+# Second review: signed lifts of Chronos-2, the offsets under realized availability
 one = pl.col("lift").filter(pl.col("plan") == 1)
 check(
     "Chronos-2, lift with a plan of 1 (%)",
@@ -796,29 +818,17 @@ check(
         round(max(per_origin(REPEATED, one.max())), 1),
     ),
     (-5.1, 1.5),
+    r"get a lift between $-5.1\%$ and $1.5\%$",
 )
+realized = [
+    pooled(o, "realized", "amortized")[0] - pooled(o, "realized", "amortized")[1] for o in ORIGINS
+]
 check(
-    "Chronos-2, median lift below a plan of 80% (%)",
-    [round(v, 1) for v in per_origin(REPEATED, low)],
-    [2.7, 0.3, 2.2, 7.4],
-)
-check(
-    "offset from the nominal coverage, realized (points)",
-    [
-        round(pooled(o, "realized", "amortized")[0] - pooled(o, "realized", "amortized")[1], 1)
-        for o in ORIGINS
-    ],
-    [2.2, 6.8, 5.9, 5.0],
-)
-check(
-    "coverage of the refit over all days (%)",
-    span([pooled(o, "planned", REFIT)[0] for o in ORIGINS], 1),
-    (85.6, 92.6),
-)
-check(
-    "network, median lift below a plan of 80%, origins 48 and 76 (%)",
-    [round(v, 1) for v in per_origin("amortized", low)][1::2],
-    [14.4, 21.9],
+    "offset from the nominal coverage, realized: origins 48, 62 and 76, and origin 34 (points)",
+    (span(realized[1:], 1), round(realized[0], 1)),
+    ((5.0, 6.8), 2.3),
+    "They are $5.0$ to $6.8$ points above their nominal level at origins $48$, $62$ and $76$, "
+    "and $2.3$ points at origin $34$",
 )
 effects = pl.concat([table(o, "simulated_calibration.parquet") for o in ORIGINS]).filter(
     pl.col("method") == "amortized",
@@ -826,8 +836,9 @@ effects = pl.concat([table(o, "simulated_calibration.parquet") for o in ORIGINS]
 )
 check(
     "largest contraction of the discount and promotion effects",
-    round(effects.select(pl.col("contraction").max()).item(), 2),
-    0.12,
+    round(effects.select(pl.col("contraction").max()).item(), 2) < 0.2,
+    True,
+    "the posterior of these two effects is about as wide as the population prior",
 )
 
 
@@ -982,13 +993,6 @@ def crps(origin: int, method: str, contexts: tuple[int, ...]) -> float:
 
 mean_score = {m: [crps(o, m, CONTEXTS) for o in ORIGINS] for m in METHODS}
 short_score = {m: [crps(o, m, (3,)) for o in ORIGINS] for m in METHODS}
-for i, o in enumerate(ORIGINS):
-    stored = dict(score_by_context(o).group_by("method").agg(pl.col("crps").mean()).iter_rows())
-    check(
-        f"origin {o}: the mean scores of the table are those of the checks above",
-        all(abs(stored[m] - mean_score[m][i]) < 1e-12 for m in METHODS),
-        True,
-    )
 build("tbl-scores", score_rows(mean_score, 3))
 build("tbl-scores-short", score_rows(short_score, 3))
 build(
@@ -1052,11 +1056,6 @@ def nominal(cells: pl.DataFrame) -> float:
 planned = {m: [tails(o, "planned", m) for o in ORIGINS] for m in METHODS}
 offsets = {m: [share(cells) - nominal(cells) for cells in planned[m]] for m in METHODS}
 closest = lowest({m: [abs(v) for v in offsets[m]] for m in METHODS})
-check(
-    "coverage and nominal level as in the checks above",
-    [(round(share(c), 9), round(nominal(c), 9)) for c in planned["amortized"]],
-    [tuple(round(v, 9) for v in pooled(o, "planned", "amortized")) for o in ORIGINS],
-)
 network = planned["amortized"]
 passes = {
     k: [
@@ -1065,7 +1064,6 @@ passes = {
     ]
     for k in CONTEXTS
 }
-check("context lengths that pass, as in the check above", sum(sum(v) for v in passes.values()), 5)
 build(
     "tbl-coverage",
     [
@@ -1116,26 +1114,34 @@ build(
         ),
     ],
 )
-check("sales above the interval (%)", span([above(cells) for cells in network], 1), (1.0, 8.7))
+check(
+    "sales above the interval (%)",
+    span([above(cells) for cells in network], 1),
+    (1.0, 8.7),
+    r"$1.0\%$ to $8.7\%$ of the sales are above that end",
+)
 check(
     "nominal level of the six methods (%)",
     span([nominal(cells) for m in METHODS for cells in planned[m]], 1),
     (90.0, 92.1),
+    r"which gives $90.0\%$ to $92.1\%$",
 )
 stockout_misses = [
     cells.filter(pl.col("k") == 28, pl.col("stratum") == "below half") for cells in network
 ]
 check(
-    "stockout days, 28 days of context: smallest share of the misses that are sales below the interval (%)",
-    round(
-        min(
-            100
-            * c.select(pl.col("below").sum()).item()
-            / (c.select(pl.col("below").sum()).item() + c.select(pl.col("above").sum()).item())
-            for c in stockout_misses
-        )
+    "stockout days, 28 days of context: most of the misses are sales below the interval",
+    min(
+        c.select(pl.col("below").sum()).item()
+        / (c.select(pl.col("below").sum()).item() + c.select(pl.col("above").sum()).item())
+        for c in stockout_misses
+    )
+    > 0.5,
+    True,
+    (
+        "with most of the missed sales below them",
+        "most of these misses are sales below the interval",
     ),
-    78,
 )
 by_context = [
     [share(network[0].filter(pl.col("k") == k)) for k in CONTEXTS],
@@ -1148,24 +1154,24 @@ check(
         by_context[0][-1] < by_context[1][-1] - 5,
     ),
     (True, True),
+    "its intervals get too narrow as the context grows",
 )
 check(
     "coverage with three days, at most (%)",
     round(max(share(cells.filter(pl.col("k") == 3)) for cells in network), 1),
-    97.5,
+    97.4,
+    r"they contain up to $97.4\%$ of the sales",
 )
 check(
-    "largest absolute offset of Chronos-2 (points)",
-    round(max(abs(v) for m in (AHEAD, REPEATED) for v in offsets[m]), 1),
-    2.1,
+    "LightGBM: every offset is below -5 points",
+    max(offsets["LightGBM"]) < -5,
+    True,
+    "the intervals of LightGBM are far too narrow at every origin",
 )
-check("offset of LightGBM (points)", span(offsets["LightGBM"], 1), (-23.1, -8.3))
 
 # The lift
 COUNTERFACTUAL = {"amortized": "`amortized`", "LightGBM": "LightGBM", REPEATED: "Chronos-2"}
-negative = {
-    m: [100 * v for v in per_origin(m, (pl.col("lift") < 0).mean())] for m in COUNTERFACTUAL
-}
+negative = {m: [100 * v for v in per_origin(m, NEGATIVE.mean())] for m in COUNTERFACTUAL}
 fewest = lowest(negative)
 build(
     "tbl-lift",
@@ -1193,49 +1199,44 @@ check(
     "series with a negative lift: none for the network, some for the two benchmarks at every origin",
     (max(negative["amortized"]), min(negative["LightGBM"]) > 0, min(negative[REPEATED]) > 0),
     (0.0, True, True),
+    ("The lift of the network is never negative", "The network has none at any origin"),
 )
 check(
-    "LightGBM at origin 62, where its score is the lowest: series with a negative lift (%)",
-    round(negative["LightGBM"][ORIGINS.index(62)], 1),
-    94.0,
+    "Chronos-2: most lifts are positive at every origin",
+    min(per_origin(REPEATED, (pl.col("lift") > 0).mean())) > 0.5,
+    True,
+    "its lifts are mostly positive",
 )
 check(
-    "Chronos-2: smallest share of positive lifts (%)",
-    round(min(100 * v for v in per_origin(REPEATED, (pl.col("lift") > 0).mean())), 1),
-    68.5,
-)
-check(
-    "median absolute lift of Chronos-2 over that of the network, at most",
-    round(
-        max(
-            c / n
-            for c, n in zip(
-                per_origin(REPEATED, pl.col("lift").abs().median()),
-                per_origin("amortized", pl.col("lift").abs().median()),
-                strict=True,
-            )
-        ),
-        2,
-    ),
-    0.39,
-)
-rank = {
-    m: [
-        round(
-            spearmanr(
-                lift[o].filter(pl.col("method") == m)["plan"],
-                lift[o].filter(pl.col("method") == m)["lift"],
-            ).statistic,
-            2,
+    "median absolute lift of Chronos-2: less than half that of the network at every origin",
+    max(
+        c / n
+        for c, n in zip(
+            per_origin(REPEATED, pl.col("lift").abs().median()),
+            per_origin("amortized", pl.col("lift").abs().median()),
+            strict=True,
         )
-        for o in ORIGINS
-    ]
-    for m in ("amortized", "LightGBM")
-}
+    )
+    < 0.5,
+    True,
+    ("Chronos-2 moves much less", "but much smaller than those of the network"),
+)
+low_pairs = [
+    lift[o].filter(pl.col("plan") < 0.8).pivot(on="method", index="unique_id", values="lift")
+    for o in ORIGINS
+]
 check(
-    "rank correlation of the plan and the lift: negative for the network, positive for LightGBM",
-    (max(rank["amortized"]) < -0.7, min(rank["LightGBM"]) > 0.5),
-    (True, True),
+    "plan below 80%: rank correlation of the two lifts, and the share where LightGBM is smaller (%)",
+    (
+        span([spearmanr(f["amortized"], f["LightGBM"]).statistic for f in low_pairs], 2),
+        span(
+            [100 * float(np.mean((f["LightGBM"] < f["amortized"]).to_numpy())) for f in low_pairs],
+            0,
+        ),
+    ),
+    ((0.72, 0.88), (60, 97)),
+    r"with a rank correlation of $0.72$ to $0.88$, and the lift of LightGBM is the smaller one for "
+    r"$60\%$ to $97\%$ of them",
 )
 never_falls = [
     table(o, "counterfactual.parquet")
@@ -1245,92 +1246,15 @@ never_falls = [
     .height
     for o in ORIGINS
 ]
-check("days on which the network forecasts less at full availability", never_falls, [0, 0, 0, 0])
-
-# The lift of LightGBM, split by the days whose availability goes to one
-SPLIT = {
-    "full availability, own day": "Own day",
-    "full availability, other days": "Other $13$ days",
-    "full availability": "All $14$ days",
-}
-
-
-def split_lifts(origin: int, scenario: str) -> pl.DataFrame:
-    """Return the lift of LightGBM of every cold series under one scenario, in percent."""
-    totals = (
-        table(origin, "counterfactual.parquet")
-        .filter(pl.col("method") == "LightGBM")
-        .group_by("unique_id", "scenario")
-        .agg(pl.col("mean").sum(), pl.col("availability").first())
-    )
-    plan = totals.filter(pl.col("scenario") == "plan").select(
-        "unique_id", pl.col("availability").alias("plan"), pl.col("mean").alias("planned")
-    )
-    return (
-        totals.filter(pl.col("scenario") == scenario)
-        .join(plan, on="unique_id")
-        .with_columns((100 * (pl.col("mean") / pl.col("planned") - 1)).alias("lift"))
-    )
-
-
-def split_statistic(scenario: str, statistic: pl.Expr) -> list[float]:
-    """Return a statistic of the lifts of LightGBM under one scenario, per origin."""
-    return [split_lifts(o, scenario).select(statistic).item() for o in ORIGINS]
-
-
-low_lifts = pl.col("lift").filter(pl.col("plan") < 0.8)
-high_lifts = pl.col("lift").filter(pl.col("plan") > 0.9, pl.col("plan") < 1)
-share_negative = 100 * (pl.col("lift") < 0).mean()
-split_negative = {s: split_statistic(s, share_negative) for s in SPLIT}
-split_low = {s: split_statistic(s, low_lifts.median()) for s in SPLIT}
-build(
-    "tbl-lift-split",
-    [
-        block("Series with a negative lift"),
-        *[(label, [number(v, 1, r"\%") for v in split_negative[s]]) for s, label in SPLIT.items()],
-        block("Median lift of the series with a plan below $80\\%$"),
-        *[
-            (label, [number(v, 1, r"\%", sign=True) for v in split_low[s]])
-            for s, label in SPLIT.items()
-        ],
-    ],
-)
 check(
-    "split of the lift: the rows of all days are those of the lift table",
+    "days on which the network forecasts less at full availability",
+    never_falls,
+    [0, 0, 0, 0],
     (
-        split_negative["full availability"] == negative["LightGBM"],
-        split_low["full availability"] == per_origin("LightGBM", low),
+        "the forecast of the model never falls, by construction",
+        "the forecast of the network never falls",
+        "its forecast at full availability never falls",
     ),
-    (True, True),
-)
-own, other = "full availability, own day", "full availability, other days"
-check(
-    "own day, plan below 80%: every lift is positive, and the median (%)",
-    (min(split_statistic(own, low_lifts.min())) > 0, span(split_low[own], 1)),
-    (True, (6.7, 10.6)),
-)
-check("own day: series with a negative lift (%)", span(split_negative[own], 1), (16.5, 44.5))
-check(
-    "own day, plan above 90% and below 1: negative lifts (%) and the median (%)",
-    (
-        span(split_statistic(own, 100 * (high_lifts < 0).mean()), 1),
-        span(split_statistic(own, high_lifts.median()), 1),
-    ),
-    ((60.4, 86.4), (-0.7, -0.1)),
-)
-from_high_plans = (
-    100 * ((pl.col("lift") < 0) & (pl.col("plan") > 0.9)).sum() / (pl.col("lift") < 0).sum()
-)
-check(
-    "own day: smallest share of the negative lifts that come from a plan above 90% (%)",
-    round(min(split_statistic(own, from_high_plans))),
-    75,
-)
-check("other days: series with a negative lift (%)", span(split_negative[other], 1), (90.5, 95.5))
-check(
-    "other days, plan below 80%: every lift is negative, and the median (%)",
-    (max(split_statistic(other, low_lifts.max())) < 0, span(split_low[other], 1)),
-    (True, (-24.1, -18.6)),
 )
 
 # The cost
@@ -1339,7 +1263,12 @@ faster = all(
     for o in ORIGINS
     for n in ("1_series", "200_series")
 )
-check("the network is the faster method", faster, True)
+check(
+    "the network is the faster method",
+    faster,
+    True,
+    "Bold marks the faster of the network and the refit",
+)
 build(
     "tbl-cost",
     [
@@ -1383,17 +1312,13 @@ spread = (
 )
 demand_ids = spread["unique_id"].head(6).to_list()
 check(
-    "series of the demand figure: the highest standard deviation of the availability",
-    demand_ids,
-    ["63::117", "195::300", "662::309", "231::300", "179::300", "371::300"],
-)
-check(
     "cold series with a day without stock (%), and whether the six of the figure have one",
     (
         round(100 * spread.select(pl.col("empty").mean()).item(), 1),
         spread["empty"].head(6).all(),
     ),
     (18.5, True),
+    r"each of them has at least one day without stock, as $18.5\%$ of the $200$ cold series do",
 )
 demand = (
     table(76, "counterfactual.parquet")
@@ -1405,12 +1330,24 @@ empty = demand.filter(pl.col("unique_id") == demand_ids[0], pl.col("availability
 check(
     "first series of the demand figure: days without stock, sales and the two forecasts",
     (
+        demand_ids[0],
         [str(day) for day in empty["ds"]],
         empty["y"].sum(),
         span(empty["recorded availability"].to_list(), 1),
         span(empty["full availability"].to_list(), 1),
     ),
-    (["2024-06-18", "2024-06-19", "2024-06-20", "2024-06-21"], 0.0, (0.1, 0.1), (2.1, 2.4)),
+    (
+        "63::117",
+        ["2024-06-18", "2024-06-19", "2024-06-20", "2024-06-21"],
+        0.0,
+        (0.1, 0.1),
+        (2.1, 2.4),
+    ),
+    (
+        "the series `63::117` has no stock from 2024-06-18 to 2024-06-21. On these four days",
+        "the mean of the sales forecast is about $0.1$ units per day",
+        "the mean of the demand forecast is $2.1$ to $2.4$ units per day",
+    ),
 )
 check(
     "days with a full shelf: largest gap between the two forecasts",
@@ -1418,6 +1355,7 @@ check(
     .select((pl.col("full availability") - pl.col("recorded availability")).abs().max())
     .item(),
     0.0,
+    "the two forecasts coincide on the days with a full shelf",
 )
 over = (
     demand.group_by("unique_id")
@@ -1428,7 +1366,12 @@ over = (
     )["over"]
     .to_list()
 )
-check("demand forecast over the sales forecast, six series (%)", span(over, 0), (26, 46))
+check(
+    "demand forecast over the sales forecast, six series (%)",
+    span(over, 0),
+    (27, 44),
+    r"the demand forecast of the six series is $27\%$ to $44\%$ above their sales forecast",
+)
 over_all = (
     table(76, "counterfactual.parquet")
     .filter(pl.col("method") == "amortized")
@@ -1444,6 +1387,7 @@ check(
     "demand forecast over the sales forecast, median of the cold series (%)",
     (over_all.height, round(over_all.select(pl.col("over").median()).item(), 1)),
     (200, 7.7),
+    r"against a median of $7.7\%$ over the $200$ cold series",
 )
 
 
@@ -1460,7 +1404,8 @@ def last_commits(stage: str) -> set[str]:
 check(
     "commits of the last run of the counterfactual stages",
     {stage: last_commits(stage) for stage in ("counterfactual", "counterfactual_chronos")},
-    {"counterfactual": {"26b0682"}, "counterfactual_chronos": {"26b0682"}},
+    {"counterfactual": {"0c80db1"}, "counterfactual_chronos": {"0c80db1"}},
+    "All the numbers come from commit `0c80db1`",
 )
 
 
@@ -1503,26 +1448,40 @@ check(
         shelf.filter(pl.col("method") == "amortized").height,
     ),
     (13, 0.07, 28),
+    (
+        "Over the $13$ such days of the six series",
+        "the stores sold $0.07$ units per day on these days",
+    ),
+)
+STOCKLESS = (
+    "the mean forecast of LightGBM goes from $0.3$ units per day under the recorded availability "
+    "to $4.8$ at an availability of $1$, close to the network's $0.2$ and $4.7$. "
+    "The forecast of Chronos-2 stays near $4.6$ units per day in both scenarios"
 )
 check(
     "days without stock: mean forecast under the recorded availability (units per day)",
     by_method(without, pl.col("recorded").mean(), 1),
-    [0.2, 0.4, 4.6],
+    [0.2, 0.3, 4.6],
+    STOCKLESS,
 )
 check(
     "days without stock: mean forecast at an availability of 1 (units per day)",
     by_method(without, pl.col("full").mean(), 1),
-    [4.7, 4.9, 4.6],
+    [4.7, 4.8, 4.6],
+    STOCKLESS,
 )
 check(
-    "days with a full shelf of the six series: days with a lower forecast at an availability of 1",
-    by_method(shelf, (pl.col("full") < pl.col("recorded")).sum(), 0)[:2],
-    [0, 25],
-)
-check(
-    "days with a full shelf of the six series: days where the two forecasts of the network differ",
-    shelf.filter(pl.col("method") == "amortized", pl.col("full") != pl.col("recorded")).height,
+    "days with a full shelf, all cold series and origins: days where the two forecasts differ",
+    sum(
+        by_method(
+            scenario_pairs(o).filter(pl.col("availability") == 1),
+            (pl.col("full") != pl.col("recorded")).sum(),
+            0,
+        )[1]
+        for o in ORIGINS
+    ),
     0,
+    "On the days with a full shelf the two forecasts of LightGBM coincide",
 )
 lower = {
     o: by_method(
@@ -1535,7 +1494,9 @@ lower = {
 check(
     "series with a lower 14-day forecast at an availability of 1 than under the recorded one (%)",
     [span([lower[o][i] for o in ORIGINS], 1) for i in range(3)],
-    [(0.0, 0.0), (34.5, 61.5), (22.5, 43.5)],
+    [(0.0, 0.0), (1.0, 17.0), (22.5, 43.5)],
+    r"LightGBM lowers the $14$-day forecast of $1.0\%$ to $17.0\%$ of the series, depending on "
+    r"the origin, and Chronos-2 that of $22.5\%$ to $43.5\%$. The network lowers none",
 )
 
 # The scores with three days of context, and how far apart the six methods are
@@ -1552,11 +1513,15 @@ short = {o: scores_at(o, 3) for o in ORIGINS}
 ranks = {
     m: [sorted(short[o], key=short[o].__getitem__).index(m) + 1 for o in ORIGINS] for m in FIGURE
 }
-check("three days: rank of the network among the six methods", ranks["amortized"], [2, 2, 2, 1])
 check(
     "three days: methods among the two lowest scores at every origin",
     [m for m in FIGURE if max(ranks[m]) <= 2],
     ["amortized"],
+    (
+        "the network is the only method whose score is among the two lowest at every date",
+        "the network is the only method whose score is among the two lowest at every origin",
+        "it is the only one whose score is among the two lowest at every origin",
+    ),
 )
 check(
     "three days: largest gap to the lowest score of an origin (%)",
@@ -1564,7 +1529,8 @@ check(
         round(100 * max(short[o][m] / min(short[o].values()) - 1 for o in ORIGINS), 1)
         for m in ("amortized", REFIT, "LightGBM")
     ],
-    [6.8, 12.0, 22.8],
+    [7.2, 12.8, 23.1],
+    r"at most $7.2\%$ above the lowest score, against $12.8\%$ for the refit and $23.1\%$ for LightGBM",
 )
 mean_short = {m: sum(short[o][m] for o in ORIGINS) / len(ORIGINS) for m in FIGURE}
 check(
@@ -1574,11 +1540,14 @@ check(
         min(mean_short, key=mean_short.__getitem__),
     ),
     ([1.46, 1.48, 1.55], "amortized"),
+    "it has the lowest mean over the four origins ($1.46$, against $1.48$ and $1.55$)",
 )
 check(
     "three days: the method with the lowest score at each origin",
     [min(short[o], key=short[o].__getitem__) for o in ORIGINS],
     [REFIT, "LightGBM", "LightGBM", "amortized"],
+    "The network has the lowest score with $3$ days only at origin $76$, though: "
+    "the refit is lower at origin $34$, and LightGBM at origins $48$ and $62$",
 )
 gaps = {
     k: [max(scores_at(o, k).values()) - min(scores_at(o, k).values()) for o in ORIGINS]
@@ -1587,47 +1556,62 @@ gaps = {
 check(
     "gap between the highest and the lowest score at origins 48, 62 and 76: 3 and 28 days",
     (span(gaps[3][1:], 2), span(gaps[28][1:], 2)),
-    ((0.34, 0.54), (0.12, 0.16)),
+    ((0.35, 0.55), (0.12, 0.16)),
+    "is $0.35$ to $0.55$ units with $3$ days and $0.12$ to $0.16$ units with $28$ days",
 )
 check(
     "the same gap at origin 34: 3 and 28 days",
     (round(gaps[3][0], 2), round(gaps[28][0], 2)),
-    (0.32, 0.59),
+    (0.33, 0.42),
+    "from $0.33$ units with $3$ days to $0.42$ units with $28$ days",
 )
 check(
     "origins 48, 62 and 76: more than half of the fall of the gap is between 3 and 7 days",
     all(gaps[3][i] - gaps[7][i] > 0.5 * (gaps[3][i] - gaps[28][i]) for i in (1, 2, 3)),
     True,
+    "most of this fall happens between $3$ and $7$ days",
 )
 check(
-    "origin 34: the score of LightGBM rises with the context",
-    [scores_at(34, k)["LightGBM"] for k in CONTEXTS]
-    == sorted(scores_at(34, k)["LightGBM"] for k in CONTEXTS),
+    "origin 34: the score of LightGBM is higher with 28 days than with 3",
+    scores_at(34, 28)["LightGBM"] > scores_at(34, 3)["LightGBM"],
     True,
+    "as the score of LightGBM is higher with $28$ days of context than with $3$ there",
 )
 
 # What is paid once per forecast date, and the refit on the whole history
 check(
-    "warm fit, simulation and training: about 12 minutes at every origin",
-    all(abs((summary(o, "warm.json")["seconds"] + once[o]) / 60 - 12) < 0.6 for o in ORIGINS),
-    True,
+    "warm fit, simulation and training (min)",
+    span([(summary(o, "warm.json")["seconds"] + once[o]) / 60 for o in ORIGINS], 0),
+    (11, 12),
+    (
+        "After $11$ to $12$ minutes of work per forecast date",
+        "which takes $11$ to $12$ minutes on a laptop",
+    ),
 )
 check(
     "refit: origins where the whole history has a higher score than the last 28 days",
     [o for o in ORIGINS if crps(o, REFIT, (o,)) > crps(o, REFIT, (28,))],
     [34, 48, 76],
+    "At origins $34$, $48$ and $76$ a refit on the whole history has a higher score",
 )
 check(
     "refit at origin 76: the whole history and the last 28 days",
     (round(crps(76, REFIT, (76,)), 3), round(crps(76, REFIT, (28,)), 3)),
     (1.444, 1.407),
+    "($1.444$ against $1.407$ at origin $76$)",
 )
 check(
     "population prior against the inference method: largest difference of the network (%)",
     max(abs(v) for v in percents("amortized", REFIT, "all")),
-    1.7,
+    1.9,
+    r"the network and the refit differ by $1.9\%$ at most",
 )
-check("origin 34 fails at every context length", any(passes[k][0] for k in CONTEXTS), False)
+check(
+    "origin 34 passes only with 7 days of context",
+    [k for k in CONTEXTS if passes[k][0]],
+    [7],
+    "Origin $34$ passes only with $7$ days of context",
+)
 check(
     "origins where Chronos-2 is closer to its nominal level than the network",
     sum(
@@ -1635,6 +1619,7 @@ check(
         for i in range(4)
     ),
     3,
+    "Chronos-2 is somewhat closer to its own level at three of the four origins",
 )
 check(
     "highest and lowest mean score: LightGBM at origins 34 and 62",
@@ -1643,36 +1628,486 @@ check(
         min(mean_score, key=lambda m: mean_score[m][2]),
     ),
     ("LightGBM", "LightGBM"),
+    "LightGBM has the highest score at origin $34$ and the lowest at origin $62$",
 )
 check(
-    "warm fit (min)", span([summary(o, "warm.json")["seconds"] / 60 for o in ORIGINS], 0), (2, 3)
+    "warm fit (min)",
+    span([summary(o, "warm.json")["seconds"] / 60 for o in ORIGINS], 0),
+    (2, 3),
+    "$2$ to $3$ minutes on a laptop",
 )
-check("simulation and training (min)", span([once[o] / 60 for o in ORIGINS], 1), (9.1, 9.8))
+check(
+    "simulation and training: between 9 and 10 minutes at every origin",
+    all(9 < once[o] / 60 < 10 for o in ORIGINS),
+    True,
+    "take between $9$ and $10$ minutes per origin",
+)
 check(
     "break-even: a few hundred and a few thousand series",
     (span(single, -2), span(batch, -3)),
     ((200, 300), (3_000, 3_000)),
+    "after a few hundred new series when they arrive one at a time, and after a few thousand in "
+    "batches of $200$",
 )
 check(
-    "products of the panel, about 30", span([panel[o]["products"] for o in ORIGINS], -1), (30, 30)
+    "products of the panel, about 30",
+    span([panel[o]["products"] for o in ORIGINS], -1),
+    (30, 30),
+    "The panel covers about $30$ of the",
 )
 check(
     "series in five products, more than three quarters",
     min(panel[o]["share_of_series_in_top_five_products"] for o in ORIGINS) > 0.75,
     True,
+    "five of them hold more than three quarters of its series",
+)
+
+# The sixth review: what the warm fit learns, the methods not shown, the jump, the simulations
+
+
+def prior_of(origin: int, coordinate: str, column: str) -> float:
+    """Return one number of the reported population prior of an origin."""
+    reported = pl.col("dynamics") == config[origin]["dynamics"][0]
+    rows = table(origin, "prior.parquet").filter(reported, pl.col("coordinate") == coordinate)
+    return rows[column].item()
+
+
+def seed_scores(origin: int, method: str) -> list[float]:
+    """Return the score of each seed of a method under the plan, on the mean over the contexts."""
+    rows = table(origin, "scores_series.parquet").filter(
+        pl.col("information") == "planned", run_filter(origin, method), pl.col("k").is_in(CONTEXTS)
+    )
+    by_context = rows.group_by("seed", "k").agg(pl.col("crps").mean())
+    return by_context.group_by("seed").agg(pl.col("crps").mean())["crps"].to_list()
+
+
+TWO_EFFECTS = ("effect_discount_magnitude", "effect_activity_flag")
+check(
+    "holiday effect of the population prior",
+    span([prior_of(o, "effect_holiday_flag", "loc") for o in ORIGINS], 2),
+    (0.29, 0.3),
+    r"a holiday adds $0.29$ to $0.30$ times the sales of an average day",
+)
+check(
+    "discount and promotion effects of the population prior: mean, standard deviation, base prior",
+    (
+        span([prior_of(o, c, "loc") for o in ORIGINS for c in TWO_EFFECTS], 2),
+        span([prior_of(o, c, "scale") for o in ORIGINS for c in TWO_EFFECTS], 2),
+        {
+            (prior_of(o, c, "base_loc"), prior_of(o, c, "base_scale"))
+            for o in ORIGINS
+            for c in TWO_EFFECTS
+        },
+    ),
+    ((-0.02, 0.06), (0.44, 0.48), {(0.0, 0.5)}),
+    r"a mean between $-0.02$ and $+0.06$ and a standard deviation of $0.44$ to $0.48$, against $0$ and $0.5$",
+)
+check(
+    "warm series without a promotion day and without a change of discount (%)",
+    (
+        span(
+            [100 * panel[o]["share_of_warm_series_with_a_constant_promotion"] for o in ORIGINS], 1
+        ),
+        span(
+            [100 * panel[o]["share_of_warm_series_with_a_constant_discount"] for o in ORIGINS], 1
+        ),
+    ),
+    ((70.5, 76.5), (41.5, 63.6)),
+    (
+        r"$70.5\%$ to $76.5\%$ of the warm series have no promotion day before the forecast date",
+        r"and $41.5\%$ to $63.6\%$ no change of discount",
+    ),
+)
+check(
+    "Chronos-2: series in a batch (sales and five covariates per series), share of warm series",
+    (-(-summary(76, "chronos.json")["batch_size"] // 6), panel[76]["warm"] / panel[76]["series"]),
+    (17, 0.8),
+    r"a cold series is forecast in a batch of $17$ series, about four in five of which are warm",
+)
+check(
+    "scored methods that the paper does not show",
+    {
+        table(o, "scores_series.parquet").filter(pl.col("k").is_in(CONTEXTS))["method"].n_unique()
+        - len(FIGURE)
+        for o in ORIGINS
+    },
+    {7},
+    "The study scores seven more methods that we do not show here",
+)
+JUMP = date(2024, 4, 27)
+first_figure = table(76, "example_series.parquet")
+first_figure = first_figure.filter(pl.col("unique_id") == first_figure["unique_id"][0])
+three_weeks = first_figure.filter(pl.col("ds") >= JUMP - timedelta(days=21), pl.col("ds") < JUMP)
+fortnight = first_figure.filter(pl.col("ds") >= JUMP, pl.col("ds") < JUMP + timedelta(days=14))
+check(
+    "the series of the first figure: three weeks before the jump and two weeks from it on",
+    (
+        set(three_weeks["y"]),
+        round(three_weeks.select(pl.col("availability").mean()).item(), 1),
+        round(fortnight.select(pl.col("y").mean()).item()),
+        round(fortnight.select(pl.col("availability").mean()).item(), 2),
+    ),
+    ({3.0}, 0.2, 19, 0.85),
+    (
+        r"it sells exactly $3$ units a day at an availability of about $20\%$",
+        r"and afterwards about $19$ units a day at an availability of $85\%$",
+    ),
+)
+around = (
+    table(34, "cold_series.parquet")
+    .filter(pl.col("ds") >= JUMP - timedelta(days=14), pl.col("ds") < JUMP + timedelta(days=14))
+    .with_columns(
+        pl.when(pl.col("ds") < JUMP)
+        .then(pl.lit("before"))
+        .otherwise(pl.lit("after"))
+        .alias("side")
+    )
+)
+sides = {
+    side: (sales, availability)
+    for side, sales, availability in around.group_by("side")
+    .agg(pl.col("y").mean(), pl.col("availability").mean())
+    .iter_rows()
+}
+per_series = around.group_by("unique_id", "side").agg(pl.col("y").mean())
+check(
+    "cold series of origin 34, two weeks on each side of the jump: mean and median series (%)",
+    (
+        round(100 * (sides["after"][0] / sides["before"][0] - 1)),
+        round(
+            100
+            * per_series.pivot("side", index="unique_id", values="y")
+            .select((pl.col("after") / pl.col("before") - 1).median())
+            .item(),
+            1,
+        ),
+    ),
+    (27, -0.2),
+    r"are $27\%$ above those of the two weeks before, whereas the sales of the median series do not move ($-0.2\%$)",
+)
+check(
+    "cold series of origin 34: mean availability before and after the jump (%)",
+    (round(100 * sides["before"][1]), round(100 * sides["after"][1])),
+    (75, 83),
+    r"Their mean availability rises from $75\%$ to $83\%$ over the same weeks",
+)
+check(
+    "products of the cold series",
+    span([panel[o]["cold_products"] for o in ORIGINS], 0),
+    (19, 21),
+    r"of which the cold series have only $19$ to $21$",
+)
+check(
+    "refit at origin 62: the whole history and the last 28 days",
+    (round(crps(62, REFIT, (62,)), 3), round(crps(62, REFIT, (28,)), 3)),
+    (1.356, 1.371),
+    r"at origin $62$ a slightly lower one ($1.356$ against $1.371$)",
+)
+simulations = pl.concat(
+    table(o, "simulated_calibration.parquet")
+    .filter(pl.col("dynamics") == config[o]["dynamics"][0])
+    .with_columns(pl.lit(o).alias("origin"), (100 * pl.col("coverage_90")).alias("coverage"))
+    for o in ORIGINS
+)
+of_network = simulations.filter(pl.col("method") == "amortized")
+of_refit = simulations.filter(pl.col("method") == REFIT)
+check(
+    "simulations: quantities checked, and the coverage of the network over all of them (%)",
+    (of_network["variable"].n_unique(), span(of_network["coverage"].to_list(), 1)),
+    (21, (86.5, 91.1)),
+    r"each of the $21$ quantities we check ($86.5\%$ to $91.1\%$)",
+)
+check(
+    "simulations: coverage of the true demand level by the refit at origin 76 (%)",
+    span(
+        of_refit.filter(pl.col("origin") == 76, pl.col("variable") == "demand_level")[
+            "coverage"
+        ].to_list(),
+        1,
+    ),
+    (82.4, 84.2),
+    r"and too narrow at origin $76$ ($82.4\%$ to $84.2\%$)",
+)
+check(
+    "simulations: coverage of the true demand level by the refit at origins 34, 48 and 62 (%)",
+    span(
+        of_refit.filter(pl.col("origin") != 76, pl.col("variable") == "demand_level")[
+            "coverage"
+        ].to_list(),
+        1,
+    ),
+    (87.4, 93.0),
+    r"close to calibrated at origins $34$, $48$ and $62$ ($87.4\%$ to $93.0\%$)",
+)
+check(
+    "simulations: coverage of the true slope scale by the refit with 28 days, below 20% everywhere",
+    of_refit.filter(pl.col("variable") == "log_slope_scale", pl.col("k") == 28)
+    .select(pl.col("coverage").max() < 20)
+    .item(),
+    True,
+    r"in less than $20\%$ of the series with $28$ days of context",
+)
+check(
+    "the network against the refit with the base prior: planned, recorded (%), verdicts",
+    (
+        span([-v for v in percents("amortized", BASE, "all")], 1),
+        span([-v for v in percents("amortized", BASE, "all", "realized")], 1),
+        {
+            verdict
+            for information in ("planned", "realized")
+            for cluster in ("unique_id", "product_id")
+            for verdict in verdicts_of(BASE, information, cluster)
+        },
+    ),
+    ((4.5, 11.8), (10.8, 17.1), {"better"}),
+    (
+        r"is $4.5\%$ to $11.8\%$ lower under planned availability",
+        r"and $10.8\%$ to $17.1\%$ lower under recorded availability",
+    ),
+)
+network_seeds = {o: seed_scores(o, "amortized") for o in ORIGINS}
+check(
+    "the five networks of an origin: largest spread of their scores, in units and in percent",
+    (
+        {len(scores) for scores in network_seeds.values()},
+        round(max(max(scores) - min(scores) for scores in network_seeds.values()), 3),
+        max(100 * (max(scores) / min(scores) - 1) for scores in network_seeds.values()) < 1,
+    ),
+    ({5}, 0.011, True),
+    r"differ by $0.011$ units at most, less than $1\%$",
+)
+check(
+    "three days of context against none, the network against the forecast from the prior (%)",
+    span([100 * (1 - crps(o, "amortized", (3,)) / no_history[o][0]) for o in ORIGINS], 0),
+    (51, 61),
+    r"the score of the network is $51\%$ to $61\%$ lower than with none",
+)
+average = [crps(o, "HistoricAverage", (3,)) for o in ORIGINS]
+check(
+    "three days: the average of the context, and the refit with the base prior",
+    ([round(v, 2) for v in average], span(short_score[BASE], 2)),
+    ([1.61, 1.84, 1.6, 1.61], (1.71, 1.98)),
+    (
+        r"scores $1.61$, $1.84$, $1.60$ and $1.61$ at the four origins",
+        r"is above this average at every origin ($1.71$ to $1.98$)",
+    ),
+)
+check(
+    "three days: the network and the refit below the average of the context (%)",
+    tuple(
+        span([100 * (1 - s / a) for s, a in zip(short_score[m], average, strict=True)], 1)
+        for m in ("amortized", REFIT)
+    ),
+    ((7.5, 16.9), (7.2, 12.5)),
+    r"the network is $7.5\%$ to $16.9\%$ below the average, and the refit $7.2\%$ to $12.5\%$",
+)
+check(
+    "recorded availability: the network against both versions of Chronos-2 (%), verdicts",
+    (
+        span(
+            [-v for m in (AHEAD, REPEATED) for v in percents("amortized", m, "all", "realized")], 1
+        ),
+        {
+            verdict
+            for m in (AHEAD, REPEATED)
+            for cluster in ("unique_id", "product_id")
+            for verdict in verdicts_of(m, "realized", cluster)
+        },
+    ),
+    ((15.0, 29.0), {"better"}),
+    r"by $15.0\%$ to $29.0\%$, with both ways of resampling",
+)
+
+forecast_days = pl.concat(
+    table(o, "cold_series.parquet")
+    .filter(pl.col("ds") >= date.fromisoformat(panel[o]["origin"]))
+    .with_columns(pl.lit(o).alias("origin"))
+    for o in ORIGINS
+).with_columns((pl.col("y") / pl.col("y").mean().over("origin", "unique_id")).alias("relative"))
+FULL_SHELF = pl.col("availability") == 1
+ALMOST_FULL = (pl.col("availability") >= 0.9) & (pl.col("availability") < 1)
+check(
+    "forecast days of the cold series: mean sales at 90% to 99% availability and with a full shelf",
+    tuple(
+        round(forecast_days.filter(days).select(pl.col("y").mean()).item(), 1)
+        for days in (ALMOST_FULL, FULL_SHELF)
+    ),
+    (8.9, 6.9),
+    r"sells $8.9$ units on average against $6.9$ for a day with a full shelf",
+)
+check(
+    "the same gap within a series: sales of a day over the mean of its series (%)",
+    round(
+        100
+        * (
+            forecast_days.filter(ALMOST_FULL).select(pl.col("relative").mean()).item()
+            / forecast_days.filter(FULL_SHELF).select(pl.col("relative").mean()).item()
+            - 1
+        )
+    ),
+    2,
+    r"as within a series it is $2\%$",
+)
+
+# The scores on stockout days and the conditions of the cost
+check(
+    "break-even one at a time: a few hundred series at every origin",
+    all(100 <= v < 1_000 for v in single),
+    True,
+    "as it is fast once a forecast date brings a few hundred new series",
+)
+stockout_crps = {}
+for o in ORIGINS:
+    primary = config[o]["dynamics"][0]
+    cells = table(o, "scores_horizon.parquet").filter(
+        pl.col("k") == 28,
+        pl.col("stratum") == "below half",
+        pl.col("dynamics").is_in([primary, "none"]),
+        pl.col("method").is_in(["amortized", "LightGBM"]),
+    )
+    by = (
+        cells.group_by("method", "information", "seed")
+        .agg((pl.col("crps_sum").sum() / pl.col("cells").sum()).alias("crps"))
+        .group_by("method", "information")
+        .agg(pl.col("crps").mean())
+    )
+    for method, information, value in by.iter_rows():
+        stockout_crps[o, method, information] = value
+fall = {
+    m: [
+        100 * (1 - stockout_crps[o, m, "realized"] / stockout_crps[o, m, "planned"])
+        for o in ORIGINS
+    ]
+    for m in ("amortized", "LightGBM")
+}
+check(
+    "days below half availability, 28 days: fall of the network's score with the recorded one (%)",
+    span(fall["amortized"], 0),
+    (38, 77),
+    r"falls by $38\%$ to $77\%$ when it reads the recorded availability instead of the plan",
+)
+recorded_days = pl.concat(
+    table(o, "counterfactual.parquet")
+    .filter(pl.col("scenario") == "recorded availability")
+    .join(table(o, "cold_series.parquet").select("unique_id", "ds", "y"), on=["unique_id", "ds"])
+    .with_columns(pl.lit(o).alias("origin"))
+    for o in ORIGINS
+).filter(pl.col("availability") > 0)
+BANDS = (
+    pl.when(pl.col("availability") < 0.5)
+    .then(pl.lit("below half"))
+    .when(pl.col("availability") < 0.9)
+    .then(pl.lit("half to 90%"))
+    .when(pl.col("availability") < 1)
+    .then(pl.lit("90% to 99%"))
+    .otherwise(pl.lit("full"))
+    .alias("band")
+)
+bias = (
+    recorded_days.with_columns(BANDS)
+    .group_by("method", "band")
+    .agg((100 * (pl.col("mean").mean() / pl.col("y").mean() - 1)).alias("bias"))
+)
+by_origin = (
+    recorded_days.filter(pl.col("method") == "amortized", pl.col("availability") < 0.5)
+    .group_by("origin")
+    .agg((100 * (pl.col("mean").mean() / pl.col("y").mean() - 1)).alias("bias"))
+)
+largest_bias = dict(bias.group_by("method").agg(pl.col("bias").abs().max()).iter_rows())
+check(
+    "mean forecast under the recorded availability against the sales, bands above zero (%)",
+    (
+        round(largest_bias["amortized"], 1),
+        span(by_origin["bias"].to_list(), 0),
+        largest_bias["LightGBM"] < 10,
+        span(fall["LightGBM"], 0),
+    ),
+    (5.8, (-18, 51), True, (32, 76)),
+    (
+        r"is within $5.8\%$ of the mean sales in every band of availability above zero",
+        r"it is off by $-18\%$ to $+51\%$",
+        r"The score of LightGBM falls by $32\%$ to $76\%$ on the same days",
+    ),
+)
+check(
+    "first call of the network, and the part of a refit that does not depend on the steps (s)",
+    (
+        span([timings[o]["1_series"]["amortized_first"] for o in ORIGINS], 1),
+        {round(timings[o]["1_series"]["svi_fixed"], 1) for o in ORIGINS},
+    ),
+    ((2.0, 2.1), {1.2}),
+    (
+        r"The first call of the network takes $2.0$ to $2.1$ seconds",
+        r"every call of the refit spends about $1.2$ seconds",
+    ),
+)
+without_fixed = [
+    once[o]
+    / (
+        timings[o]["1_series"]["svi"]
+        - timings[o]["1_series"]["svi_fixed"]
+        - timings[o]["1_series"]["amortized"]
+    )
+    for o in ORIGINS
+]
+check(
+    "break-even one at a time without that part, and the refit about twice as fast",
+    (
+        span(without_fixed, 0),
+        all(
+            1.5
+            < timings[o]["1_series"]["svi"]
+            / (timings[o]["1_series"]["svi"] - timings[o]["1_series"]["svi_fixed"])
+            < 2.5
+            for o in ORIGINS
+        ),
+    ),
+    ((431, 631), True),
+    (
+        "the refit of one series would be about twice as fast",
+        r"would rise to at most $431$ to $631$ series",
+    ),
+)
+refit_by_context = {
+    k: [
+        table(o, "refits.parquet")
+        .filter(pl.col("prior") == config[o]["dynamics"][0], pl.col("k") == k)
+        .select(pl.col("seconds").median())
+        .item()
+        for o in ORIGINS
+    ]
+    for k in (3, 28)
+}
+check(
+    "refits behind the scores: median seconds of 200 series with 3 and with 28 days",
+    (span(refit_by_context[3], 0), span(refit_by_context[28], 0)),
+    ((34, 37), (55, 62)),
+    r"its $200$ series take $34$ to $37$ seconds with $3$ days of context and $55$ to $62$ seconds",
 )
 
 if "--tables" in sys.argv:
     for name, lines in TABLES.items():
         print(f"\n{name}\n" + "\n".join(lines))
 else:
-    paper = PAPER.read_text()
     for name, lines in TABLES.items():
+        # The first tabular after the opening of the div: a row of another table fails here.
+        tabular = found(rf"(?s)::: \{{#{name} .*?(\\setlength.*?\\end\{{tabular\}})", TEXT)
         check(
-            f"{name}: rows that the paper does not hold as built here",
-            [line for line in lines if line not in paper],
+            f"{name}: lines of the tabular (in the paper, built here) that differ",
+            [pair for pair in zip_longest(tabular.splitlines(), lines) if pair[0] != pair[1]],
             [],
+            f"::: {{#{name} ",
         )
-    check("tables of the paper", sorted(re.findall(r"\{#(tbl-[a-z-]+)", paper)), sorted(TABLES))
-    check("tabulars of the paper", paper.count("\\begin{tabular}"), len(TABLES))
-print(f"{CHECKS} checks passed")
+    check(
+        "tabulars of the paper",
+        TEXT.count("\\begin{tabular}"),
+        len(TABLES),
+        "\\begin{tabular}",
+        times=len(TABLES),
+    )
+if FAILED:
+    raise AssertionError(f"{len(FAILED)} of {CHECKS} checks failed:\n" + "\n".join(FAILED))
+print(
+    f"{CHECKS} checks passed"
+    + (f", {len(SKIPPED)} skipped ({'; '.join(SKIPPED)})" if SKIPPED else "")
+)
