@@ -19,7 +19,8 @@ FORECAST_STAGES = ("warm", "train", "amortized", "refit", "nixtla", "lightgbm", 
 ORIGIN = FIRST_DAY + timedelta(days=24)
 READ_THE_INPUTS = (
     "amortized",
-    "svi",
+    "svi (population prior)",
+    "svi (base prior)",
     "prior",
     "LightGBM",
     "Chronos-2 + covariates",
@@ -132,4 +133,4 @@ def test_a_planned_forecast_reads_neither_the_stock_of_the_forecast_days_nor_the
     full_history = _changed_methods(
         reference.filter(~from_a_context, planned), other.filter(~from_a_context, planned)
     )
-    assert {"svi", "Naive", "Chronos-2"} <= full_history
+    assert {"svi (population prior)", "Naive", "Chronos-2"} <= full_history

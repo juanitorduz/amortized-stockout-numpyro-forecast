@@ -192,6 +192,18 @@ def test_the_networks_of_two_origins_do_not_share_a_seed(run: ModuleType) -> Non
     ]
 
 
+def test_the_one_day_scenarios_fill_the_shelf_on_one_day_and_on_every_other_day(
+    run: ModuleType,
+) -> None:
+    days = [FIRST_DAY + timedelta(days=day) for day in range(3)]
+    plan = pl.DataFrame({"unique_id": ["a"] * 3, "ds": days, "availability": [0.5, 0.6, 0.7]})
+
+    scenarios = run.one_day_scenarios(plan, days[1])
+
+    assert scenarios[run.OWN_DAY]["availability"].to_list() == [0.5, 1.0, 0.7]
+    assert scenarios[run.OTHER_DAYS]["availability"].to_list() == [1.0, 0.6, 1.0]
+
+
 def test_the_thirds_of_the_horizon_split_the_14_days_into_5_5_and_4(run: ModuleType) -> None:
     days = pl.DataFrame({"day": list(range(14))})
     thirds = days.select(run.horizon_tercile(pl.col("day")).alias("third"))["third"].to_list()
@@ -420,11 +432,21 @@ def test_every_run_is_scored_on_every_cold_series(run: ModuleType, results: Path
     assert (series_per_run["unique_id"] == NUM_COLD).all()
     assert np.isfinite(scores["crps"].to_numpy()).all()
     assert (scores["crps"] >= 0).all()
-    methods = ("amortized", "svi", "LightGBM", "Naive", "population", "prior", CHRONOS_AHEAD)
+    methods = (
+        "amortized",
+        "svi (population prior)",
+        "svi (base prior)",
+        "LightGBM",
+        "Naive",
+        "population",
+        "prior",
+        CHRONOS_AHEAD,
+    )
     lengths = {method: set(scores.filter(pl.col("method") == method)["k"]) for method in methods}
     assert lengths == {
         "amortized": {3, 7},
-        "svi": {3, 7, 24},
+        "svi (population prior)": {3, 7, 24},
+        "svi (base prior)": {3, 7, 24},
         "LightGBM": {3, 7},
         "Naive": {3, 7, 24},
         "population": {0},
@@ -455,9 +477,17 @@ def test_the_verdicts_are_those_of_the_rule_of_the_package(results: Path) -> Non
     ]
     assert comparisons["verdict"].to_list() == expected
     assert set(comparisons["k"]) == {"all", "3", "7"}
-    assert set(comparisons.filter(pl.col("method") == "svi")["reference"]) == {"svi (base prior)"}
+    refit = comparisons.filter(pl.col("method") == "svi (population prior)")
+    assert set(refit["reference"]) == {"svi (base prior)"}
     amortized = comparisons.filter(pl.col("method") == "amortized", pl.col("k") == "all")
-    references = {"svi", "LightGBM", "Naive", CHRONOS_REPEATED, CHRONOS_AHEAD}
+    references = {
+        "svi (population prior)",
+        "svi (base prior)",
+        "LightGBM",
+        "Naive",
+        CHRONOS_REPEATED,
+        CHRONOS_AHEAD,
+    }
     assert references <= set(amortized["reference"])
 
 
@@ -541,7 +571,7 @@ def test_only_the_methods_that_read_the_inputs_differ_between_the_information_se
     )
     readers = (
         "amortized",
-        "svi",
+        "svi (population prior)",
         "LightGBM",
         "Chronos-2 + covariates",
         CHRONOS_REPEATED,

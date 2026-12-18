@@ -95,6 +95,12 @@ INFORMATION = ("planned", "realized")
 BASE_PRIOR = "base prior"
 """Value of the ``dynamics`` column for the SVI refit under the base prior."""
 
+REFIT = "svi (population prior)"
+"""Method label of the SVI refit under the population prior."""
+
+REFIT_BASE = "svi (base prior)"
+"""Method label of the SVI refit under the base prior."""
+
 ALL_CONTEXTS = "all"
 """Value of the ``k`` column of a comparison pooled over the context lengths."""
 
@@ -103,6 +109,12 @@ FULL_AVAILABILITY = "full availability"
 
 RECORDED_AVAILABILITY = "recorded availability"
 """The scenario of the network forecast that reads the availability recorded on the forecast days."""
+
+OWN_DAY = "full availability, own day"
+"""The LightGBM scenario with an availability of one only on the day that is forecast."""
+
+OTHER_DAYS = "full availability, other days"
+"""The LightGBM scenario with an availability of one on every forecast day but the one forecast."""
 
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
@@ -860,7 +872,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     forecasts = pl.concat(
         [
             quantile_forecast(amortized, ids, days, "amortized"),
-            quantile_forecast(refit, ids, days, "svi"),
+            quantile_forecast(refit, ids, days, REFIT),
         ]
     )
     predictive = summarize_predictive(
@@ -871,7 +883,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     true = np.concatenate([windows.theta, demand_level(windows.theta)[:, None]], axis=-1)
     estimates = {
         "amortized": np.concatenate([theta, demand_level(theta)[..., None]], axis=-1),
-        "svi": np.concatenate(
+        REFIT: np.concatenate(
             [theta_refit, demand_level(theta_refit)[..., None]], axis=-1
         ).swapaxes(0, 1),
     }
@@ -1200,7 +1212,12 @@ def refit_job(
         )
         frames.append(
             label(
-                quantile_forecast(draws, future.unique_id, future.ds, "svi"),
+                quantile_forecast(
+                    draws,
+                    future.unique_id,
+                    future.ds,
+                    REFIT_BASE if dynamics is None else REFIT,
+                ),
                 information=information,
                 dynamics=prior_name,
                 k=k,
@@ -1352,6 +1369,25 @@ def counterfactual_scenarios(ahead: dict[str, pl.DataFrame]) -> dict[str, pl.Dat
     return {"plan": plan, FULL_AVAILABILITY: plan.with_columns(pl.lit(1.0).alias("availability"))}
 
 
+def one_day_scenarios(plan: pl.DataFrame, day: date) -> dict[str, pl.DataFrame]:
+    """Return the plan with full availability on one forecast day only, and on the other days only.
+
+    A LightGBM forecast of a day reads the availability of every forecast day.
+    The two scenarios split its lift at full availability into the part of the
+    day that is forecast (`OWN_DAY`) and the part of the other days
+    (`OTHER_DAYS`). Only the forecast of ``day`` is read from either of them.
+    """
+    on_day, availability = pl.col("ds") == day, pl.col("availability")
+    return {
+        OWN_DAY: plan.with_columns(
+            pl.when(on_day).then(1.0).otherwise(availability).alias("availability")
+        ),
+        OTHER_DAYS: plan.with_columns(
+            pl.when(on_day).then(availability).otherwise(1.0).alias("availability")
+        ),
+    }
+
+
 def check_scored(
     cfg: Config, name: str, forecast: pl.DataFrame, *, information: str, dynamics: str, k: int
 ) -> None:
@@ -1434,6 +1470,15 @@ def stage_counterfactual(cfg: Config) -> None:
     availability, which is its scored forecast under realized availability: the
     notebook draws it next to the forecast at full availability. Run in its own
     process.
+
+    The lift of LightGBM at full availability is split by forecast day
+    (`one_day_scenarios`). What is reported was fixed at the development origin:
+    the share of the cold series with a negative lift and the median lift of
+    the series with a plan below 80%, for the own day, the other days and all
+    days. The sales and the availability of every cold series over the context
+    and the forecast days go to ``cold_series.parquet``: the notebook draws the
+    six series whose recorded availability has the highest standard deviation
+    over the forecast days.
     """
     study = load_study(cfg)
     dynamics, k = cfg.dynamics[0], max(cfg.contexts)
@@ -1463,6 +1508,13 @@ def stage_counterfactual(cfg: Config) -> None:
             counterfactual_rows(forecast, scenario, inputs),
             counterfactual_rows(lightgbm_quantiles(model, context, inputs), scenario, inputs),
         ]
+    plan = ahead["planned"]
+    for day in plan["ds"].unique().sort():
+        for scenario, inputs in one_day_scenarios(plan, day).items():
+            rows = counterfactual_rows(
+                lightgbm_quantiles(model, context, inputs), scenario, inputs
+            )
+            frames.append(rows.filter(pl.col("ds") == day))
     recorded = to_arrays(ahead["realized"])
     forecast = quantile_forecast(
         forecast_from_draws(key, theta, recorded.inputs),
@@ -1473,6 +1525,10 @@ def stage_counterfactual(cfg: Config) -> None:
     check_scored(cfg, "amortized", forecast, information="realized", dynamics=dynamics, k=k)
     frames.append(counterfactual_rows(forecast, RECORDED_AVAILABILITY, ahead["realized"]))
     pl.concat(frames).write_parquet(cfg.results / "counterfactual.parquet")
+    cold = study.panel.filter(pl.col("split") == "cold")
+    pl.concat([context, forecast_window(cold, study.origin, cfg.horizon)]).select(
+        "unique_id", "ds", "y", "availability"
+    ).sort("unique_id", "ds").write_parquet(cfg.results / "cold_series.parquet")
 
 
 def stage_counterfactual_chronos(cfg: Config) -> None:
@@ -1575,12 +1631,6 @@ def stage_score(cfg: Config) -> None:
     primary = cfg.dynamics[0]
     mean_over_seeds = (
         series.filter(pl.col("dynamics").is_in([primary, "none", BASE_PRIOR]))
-        .with_columns(
-            pl.when(pl.col("dynamics") == BASE_PRIOR)
-            .then(pl.col("method") + " (base prior)")
-            .otherwise(pl.col("method"))
-            .alias("method")
-        )
         .group_by(["information", "method", "k", "unique_id", "product_id"], maintain_order=True)
         .agg(pl.col("crps").mean())
     )
@@ -1594,7 +1644,7 @@ def stage_score(cfg: Config) -> None:
             pairs = [
                 ("amortized", other) for other in sorted(set(frame["method"]) - {"amortized"})
             ]
-            pairs.append(("svi", "svi (base prior)"))
+            pairs.append((REFIT, REFIT_BASE))
             for (method, reference), cluster in product(pairs, ("unique_id", "product_id")):
                 lengths = {
                     name: frame.filter(pl.col("method") == name)["k"].n_unique()
