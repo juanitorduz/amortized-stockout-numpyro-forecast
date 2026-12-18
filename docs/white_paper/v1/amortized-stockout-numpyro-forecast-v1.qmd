@@ -655,7 +655,7 @@ The two methods differ in how they get this sign. The lift of the network is nev
 ::: {#fig-demand-methods}
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-demand-methods >}}
 
-The four cold series of origin $76$ with the most negative lift of LightGBM (rows), for the network, LightGBM and Chronos-2 (columns), with $28$ days of context. In every column, the orange line and band are the mean and the $90\%$ interval of the method's forecast under the plan, and the green ones are those of its forecast at an availability of $1$. The black line is the sales, the solid blue line the recorded availability and the dotted blue line the plan (right axis). The annotation gives the lift of the method.
+The four cold series of origin $76$ with the most negative lift of LightGBM (rows), for the network, LightGBM and Chronos-2 (columns), with $28$ days of context. In every column, the orange line and band are the mean and the $90\%$ interval of the method's forecast under the plan, and the green ones are those of its forecast at an availability of $1$. The black line is the sales, the solid blue line the recorded availability and the dotted blue line the plan (right axis). The title of each panel gives the lift of the method.
 :::
 
 All four series belong to one product and have a plan of $93\%$ to $97\%$, so a full shelf adds little demand in the model, whose forecast rises by $0.5\%$ to $1.5\%$. LightGBM lowers their forecast by $2.9\%$ to $3.1\%$ instead, a change that is small next to the width of its intervals but has the wrong sign.
