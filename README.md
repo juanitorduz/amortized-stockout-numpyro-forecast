@@ -17,13 +17,13 @@ The 200 cold series play the new listings. A method sees the last `k` days of a 
 
 ## Results
 
-Four forecast origins (days 34, 48, 62 and 76 of the 90 days of data), 200 cold series and 14 forecast days each. The score is the CRPS approximated on 19 quantile levels, in sale units; lower is better. The table is for planned availability, where a method knows the promotions and the calendar of the forecast days and receives the mean availability of the last week in place of the recorded one. Each number is the mean over the four context lengths (3, 7, 14 and 28 days).
+Four forecast origins (days 34, 48, 62 and 76 of the 90 days of data), 200 cold series and 14 forecast days each. The score is the CRPS approximated on 19 quantile levels, in sale units, so lower is better. The table is for planned availability, where a method receives the promotions and the calendar of the forecast days, and the mean availability of the last week in place of the recorded one. Each number is the mean over the four context lengths (3, 7, 14 and 28 days).
 
 | Method | origin 34 | origin 48 | origin 62 | origin 76 |
 |---|---|---|---|---|
 | amortized (BayesFlow network) | 1.520 | 1.395 | 1.354 | 1.408 |
-| svi (refit, same prior) | 1.534 | 1.419 | 1.367 | 1.415 |
-| svi (refit, priors of the example) | 1.590 | 1.579 | 1.498 | 1.527 |
+| svi (population prior), the refit under the same prior | 1.534 | 1.419 | 1.367 | 1.415 |
+| svi (base prior), the refit under the priors of the example | 1.590 | 1.579 | 1.498 | 1.527 |
 | LightGBM | 1.843 | 1.402 | 1.325 | 1.564 |
 | Chronos-2 + covariates + cross-learning, last inputs repeated | 1.484 | 1.631 | 1.439 | 1.504 |
 | Chronos-2 + covariates + cross-learning, inputs ahead | 1.467 | 1.548 | 1.489 | 1.505 |
@@ -35,7 +35,7 @@ The verdicts compare amortized with another method on the same cold series, with
 
 | amortized against | origin 34 | origin 48 | origin 62 | origin 76 |
 |---|---|---|---|---|
-| svi (refit, same prior) | -0.9%, better | -1.7%, better | -0.9%, better | -0.4%, not worse |
+| svi (population prior) | -0.9%, better | -1.7%, better | -0.9%, better | -0.4%, not worse |
 | LightGBM | -17.5%, better | -0.5%, undecided | +2.3%, undecided | -9.9%, better |
 | Chronos-2 + covariates + cross-learning, last inputs repeated | +2.4%, undecided | -14.5%, better | -5.9%, better | -6.4%, better |
 | Chronos-2 + covariates + cross-learning, inputs ahead | +3.6%, worse | -9.9%, better | -9.0%, better | -6.4%, better |
@@ -47,11 +47,11 @@ The verdicts compare amortized with another method on the same cold series, with
 - **The predictive intervals are not calibrated.** With 3 days of context the 90% intervals cover 96% to 99% of the sales at the origins 48 and 62. On the days with availability below one half they cover 25% to 57% with 28 days of context. The coverage claim that was stated before the first run holds in 5 of 16 combinations of origin and context length.
 - **The cost of training is paid at every origin.** Simulation and training take about 9 minutes per origin on a laptop, which the network repays after 190 to 272 series forecast one at a time, or about 3,100 to 3,400 in batches of 200, at that origin.
 - **Without any sales of a series the approach has nothing to offer.**
-- **At full availability the model raises its forecast, and LightGBM lowers it.** With 28 days of context and an availability of one on every forecast day, the forecast of the network never falls below its forecast under the plan, and it rises by a median of 14.4% to 21.9% on the series with a plan below 80%. The LightGBM model trained on the recorded availability lowers its forecast for 83.5% to 94.0% of the cold series, and Chronos-2 raises its forecast by a median of 0.3% to 7.4% on the series with a plan below 80%. The demand is not recorded, so these counterfactual forecasts are not scored.
+- **At full availability the model raises its forecast, and LightGBM lowers it.** With 28 days of context and an availability of one on every forecast day, the forecast of the network never falls below its forecast under the plan, and it rises by a median of 14.4% to 21.9% on the series with a plan below 80%. The LightGBM model trained on the recorded availability lowers its forecast for 83.5% to 94.0% of the cold series, and Chronos-2 raises its forecast by a median of 0.3% to 7.4% on the series with a plan below 80%. The negative sign of LightGBM comes mostly from the other forecast days: with an availability of one only on the day that is forecast, it raises its forecast for every series with a plan below 80%, and with an availability of one only on the other 13 days it lowers its forecast for 90.5% to 95.5% of the series. The demand is not recorded, so these counterfactual forecasts are not scored.
 
 This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches; their products also appear among the warm series; the four origins are windows of the same 90 days; the benchmarks are not tuned; the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later: `counterfactual` last ran at commit `8edf5da`, and `counterfactual_chronos` at commit `9e1bec1`. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the white paper are in `docs/`.
+The tables were produced by `make study` at commit `35946d7`. The counterfactual tables come from two stages added later: `counterfactual` last ran at commit `6159abf`, and `counterfactual_chronos` at commit `9e1bec1`. After the runs, the label of the SVI refit in the stored tables was renamed from `svi` to `svi (population prior)`, and to `svi (base prior)` in the rows of the refit with the base prior. `results/origin_<n>/runs.jsonl` logs every stage run, and `results/first_run/` keeps the tables of the first run of origins 62 and 76. The plan of the study and the white paper are in `docs/`.
 
 ## Reproduce
 
