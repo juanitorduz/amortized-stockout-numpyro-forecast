@@ -1,0 +1,5 @@
+# Tables of the second run
+
+`origin_34/` to `origin_76/` hold four tables of the second run of the study, as they stood at commit `38d3709`: the score of every series (`scores_series.parquet`), the comparisons (`comparisons.parquet`), the counterfactual forecasts of the network and of LightGBM (`counterfactual.parquet`) and the configuration with its commit (`config.json`). The scored tables were produced at code commit `35946d7` and the counterfactual forecasts at `26b0682` (see `runs.jsonl` in `results/origin_<n>/`).
+
+All four origins were run a third time after a review of pull request 9 changed the inputs of LightGBM: its model of a forecast day now reads the availability of that day and of the context days, where it read the availability of all $14$ forecast days before. The notebook compares the two runs in *The Study History*, and it reads the split of the lift of the first LightGBM design from the `counterfactual.parquet` files here. Nothing here is overwritten by `scripts/run.py`.
