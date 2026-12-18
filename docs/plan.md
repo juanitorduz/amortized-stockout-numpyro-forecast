@@ -6,6 +6,10 @@
 
 **What happened differently.** The notebook lists the deviations (*The Study History*).
 
+**Amendment of 2026-12-18: the inputs of LightGBM and a third run.** A review of pull request 9 traced the negative lift of LightGBM at full availability to its features: each daily model read the availability of all $14$ forecast days and of no context day (section 7). The change has two parts. First, LightGBM now reads the availability of the context days, which is a correctness fix under the rule of `AGENTS.md`, as a forecast is served the context window and the benchmark read only its sales.
+
+Second, the model of a forecast day no longer reads the availability of the other $13$ forecast days. This part is a design choice and not a correctness fix: it was made among four feature sets after their lifts had been seen at the four origins, and under the rule it would be a variant with a row of its own. By decision of the author it replaces the `LightGBM` row instead, and every stage runs a third time at the four origins. `results/second_run/` keeps the scores, the comparisons and the counterfactual forecasts of the run before the change, and the notebook compares the two runs (*The Study History*).
+
 ---
 
 # Plan: amortized cold-start forecasting on FreshRetailNet-50K
