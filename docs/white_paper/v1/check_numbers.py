@@ -31,7 +31,9 @@ CONTEXTS = (3, 7, 14, 28)
 REPEATED = "Chronos-2 + covariates + cross-learning, last inputs repeated"
 AHEAD = "Chronos-2 + covariates + cross-learning, inputs ahead"
 LOCAL = ("AutoETS", "AutoTheta", "HistoricAverage", "Naive", "SeasonalNaive")
-FIGURE = ("amortized", "svi", "svi (base prior)", "LightGBM", REPEATED, AHEAD)
+REFIT = "svi (population prior)"
+BASE = "svi (base prior)"
+FIGURE = ("amortized", REFIT, BASE, "LightGBM", REPEATED, AHEAD)
 CHECKS = 0
 
 
@@ -139,11 +141,6 @@ def verdicts_of(reference: str, information: str, cluster: str) -> list[str]:
 def score_by_context(origin: int) -> pl.DataFrame:
     """Return the mean score of the six methods of the scores figure by context length."""
     primary = summary(origin, "config.json")["dynamics"][0]
-    name = (
-        pl.when(pl.col("dynamics") == "base prior")
-        .then(pl.col("method") + " (base prior)")
-        .otherwise(pl.col("method"))
-    )
     return (
         table(origin, "scores_series.parquet")
         .filter(
@@ -151,7 +148,6 @@ def score_by_context(origin: int) -> pl.DataFrame:
             pl.col("dynamics").is_in([primary, "none", "base prior"]),
             pl.col("k").is_in(CONTEXTS),
         )
-        .with_columns(name.alias("method"))
         .filter(pl.col("method").is_in(FIGURE))
         .group_by("method", "k", "seed")
         .agg(pl.col("crps").mean())
@@ -169,11 +165,6 @@ def factor(logit_floor: float, log_curvature: float, availability: float) -> flo
 def endpoint(origin: int) -> pl.DataFrame:
     """Return the mean score over the context lengths of every method, lowest first."""
     primary = summary(origin, "config.json")["dynamics"][0]
-    name = (
-        pl.when(pl.col("dynamics") == "base prior")
-        .then(pl.col("method") + " (base prior)")
-        .otherwise(pl.col("method"))
-    )
     return (
         table(origin, "scores_series.parquet")
         .filter(
@@ -181,7 +172,6 @@ def endpoint(origin: int) -> pl.DataFrame:
             pl.col("dynamics").is_in([primary, "none", "base prior"]),
             pl.col("k").is_in(CONTEXTS),
         )
-        .with_columns(name.alias("method"))
         .group_by("method", "k", "seed")
         .agg(pl.col("crps").mean())
         .group_by("method", "k")
@@ -218,7 +208,11 @@ panel = {o: summary(o, "panel.json") for o in ORIGINS}
 check(
     "refit, one series (s)", span([timings[o]["1_series"]["svi"] for o in ORIGINS], 1), (2.3, 3.2)
 )
-check("amortized against svi (%)", percents("amortized", "svi", "all"), [-0.9, -1.7, -0.9, -0.4])
+check(
+    "the network against the refit (%)",
+    percents("amortized", REFIT, "all"),
+    [-0.9, -1.7, -0.9, -0.4],
+)
 check(
     "series, warm, cold",
     {(panel[o]["series"], panel[o]["warm"], panel[o]["cold"]) for o in ORIGINS},
@@ -358,7 +352,7 @@ check("largest distance of a simulated set", round(max(simulated), 3), 0.073)
 
 # Results: the table
 printed = {
-    "svi": ["-0.9% (better)", "-1.7% (better)", "-0.9% (better)", "-0.4% (not worse)"],
+    REFIT: ["-0.9% (better)", "-1.7% (better)", "-0.9% (better)", "-0.4% (not worse)"],
     "LightGBM": ["-17.5% (better)", "-0.5% (undecided)", "+2.3% (undecided)", "-9.9% (better)"],
     AHEAD: ["+3.6% (worse)", "-9.9% (better)", "-9.0% (better)", "-6.4% (better)"],
     REPEATED: ["+2.4% (undecided)", "-14.5% (better)", "-5.9% (better)", "-6.4% (better)"],
@@ -369,7 +363,7 @@ for reference, cells in printed.items():
 # Introduction: the findings in words
 check(
     "population prior, three days, rounded (%)",
-    span(percents("svi", "svi (base prior)", "3"), 0),
+    span(percents(REFIT, BASE, "3"), 0),
     (-20, -17),
 )
 check(
@@ -408,23 +402,23 @@ check(
 
 # Results: the text
 check(
-    "amortized against svi, products resampled",
-    verdicts_of("svi", "planned", "product_id"),
+    "the network against the refit, products resampled",
+    verdicts_of(REFIT, "planned", "product_id"),
     ["not worse"] * 4,
 )
 check(
-    "amortized against svi, realized (%)",
-    span(percents("amortized", "svi", "all", "realized"), 1),
+    "the network against the refit, realized (%)",
+    span(percents("amortized", REFIT, "all", "realized"), 1),
     (-0.2, 0.6),
 )
 check(
-    "amortized against svi, realized, series resampled",
-    verdicts_of("svi", "realized", "unique_id"),
+    "the network against the refit, realized, series resampled",
+    verdicts_of(REFIT, "realized", "unique_id"),
     ["not worse"] * 4,
 )
 check(
-    "amortized against svi, realized, products resampled: undecided origins",
-    verdicts_of("svi", "realized", "product_id").count("undecided"),
+    "the network against the refit, realized, products resampled: undecided origins",
+    verdicts_of(REFIT, "realized", "product_id").count("undecided"),
     3,
 )
 check(
@@ -440,20 +434,17 @@ check(
 )
 check(
     "population prior, mean (%)",
-    span(percents("svi", "svi (base prior)", "all"), 1),
+    span(percents(REFIT, BASE, "all"), 1),
     (-10.1, -3.5),
 )
 check(
     "population prior, three days (%)",
-    span(percents("svi", "svi (base prior)", "3"), 1),
+    span(percents(REFIT, BASE, "3"), 1),
     (-20.0, -16.8),
 )
 check(
     "population prior, origin 34, 14 and 28 days (%)",
-    [
-        round(comparison(34, "svi", "svi (base prior)", k, "planned", "unique_id")[0], 1)
-        for k in ("14", "28")
-    ],
+    [round(comparison(34, REFIT, BASE, k, "planned", "unique_id")[0], 1) for k in ("14", "28")],
     [3.7, 1.9],
 )
 check("days after the step at origin 34", panel[34]["post_launch_days_before_origin"], 4)
@@ -677,35 +668,6 @@ for o in ORIGINS:
 check("forecast days below half availability (%)", span(below_share, 0), (6, 9))
 
 
-def below_half_change(origin: int, method: str) -> float:
-    """Return the fall of the score on the stockout days under the recorded availability."""
-    primary = summary(origin, "config.json")["dynamics"][0]
-    rows = table(origin, "scores_horizon.parquet").filter(
-        pl.col("dynamics").is_in([primary, "none"]),
-        pl.col("k").is_in(CONTEXTS),
-        pl.col("method") == method,
-        pl.col("stratum") == "below half",
-    )
-    score = dict(
-        rows.group_by("information")
-        .agg(pl.col("crps_sum").sum() / pl.col("cells").sum())
-        .iter_rows()
-    )
-    return 100 * (1 - score["realized"] / score["planned"])
-
-
-check(
-    "stockout days, Chronos-2 falls by (%)",
-    span([below_half_change(o, REPEATED) for o in ORIGINS], 1),
-    (1.0, 4.0),
-)
-check(
-    "stockout days, network and LightGBM fall by (%)",
-    span([below_half_change(o, m) for o in ORIGINS for m in ("amortized", "LightGBM")], 1),
-    (31.5, 75.8),
-)
-
-
 def lifts(origin: int) -> pl.DataFrame:
     """Return the lift at full availability of every cold series and method of one origin."""
     frame = pl.concat(
@@ -807,7 +769,11 @@ shown = (
     .sort("plan")
     .row(0, named=True)
 )
-check("the series of the figure, plan (%)", round(100 * shown["plan"]), 79)
+check(
+    "the series of the figure, plan (%)",
+    (shown["unique_id"], round(100 * shown["plan"])),
+    ("119::117", 79),
+)
 check(
     "the series of the figure, lifts (%)",
     [
@@ -846,7 +812,7 @@ check(
 )
 check(
     "coverage of the refit over all days (%)",
-    span([pooled(o, "planned", "svi")[0] for o in ORIGINS], 1),
+    span([pooled(o, "planned", REFIT)[0] for o in ORIGINS], 1),
     (85.6, 92.6),
 )
 check(
@@ -866,11 +832,11 @@ check(
 
 
 # Second review of the paper: every table is built here and compared with the rows of the qmd
-METHODS = ("amortized", "svi", "svi (base prior)", "LightGBM", AHEAD, REPEATED)
+METHODS = ("amortized", REFIT, BASE, "LightGBM", AHEAD, REPEATED)
 NAMES = {
     "amortized": "`amortized`",
-    "svi": "`svi`",
-    "svi (base prior)": "`svi (base prior)`",
+    REFIT: f"`{REFIT}`",
+    BASE: f"`{BASE}`",
     "LightGBM": "LightGBM",
     AHEAD: "Chronos-2, inputs ahead",
     REPEATED: "Chronos-2, last inputs repeated",
@@ -933,10 +899,8 @@ def block(title: str) -> tuple[str, None]:
 
 def run_filter(origin: int, method: str) -> pl.Expr:
     """Return the filter for the rows of one method of the paper in a score table."""
-    if method == "svi (base prior)":
-        return (pl.col("method") == "svi") & (pl.col("dynamics") == "base prior")
     primary = summary(origin, "config.json")["dynamics"][0]
-    return (pl.col("method") == method) & pl.col("dynamics").is_in([primary, "none"])
+    return (pl.col("method") == method) & pl.col("dynamics").is_in([primary, "none", "base prior"])
 
 
 def lowest(values: dict[str, list[float]]) -> list[str]:
@@ -1030,7 +994,7 @@ build("tbl-scores-short", score_rows(short_score, 3))
 build(
     "tbl-verdicts",
     [
-        ("`svi`", verdict_cells("amortized", "svi", "all")),
+        (NAMES[REFIT], verdict_cells("amortized", REFIT, "all")),
         ("LightGBM", verdict_cells("amortized", "LightGBM", "all")),
         ("LightGBM, $3$ days of context", verdict_cells("amortized", "LightGBM", "3")),
         (NAMES[AHEAD], verdict_cells("amortized", AHEAD, "all")),
@@ -1041,13 +1005,9 @@ build(
 )
 build(
     "tbl-prior",
-    [
-        (f"${k}$ days of context", verdict_cells("svi", "svi (base prior)", str(k)))
-        for k in CONTEXTS
-    ]
-    + [("Mean over the four context lengths", verdict_cells("svi", "svi (base prior)", "all"))],
+    [(f"${k}$ days of context", verdict_cells(REFIT, BASE, str(k))) for k in CONTEXTS]
+    + [("Mean over the four context lengths", verdict_cells(REFIT, BASE, "all"))],
     align="l",
-    corner="`svi` against `svi (base prior)`",
 )
 
 
@@ -1287,45 +1247,90 @@ never_falls = [
 ]
 check("days on which the network forecasts less at full availability", never_falls, [0, 0, 0, 0])
 
-
-# The stockout days
-def stockout_score(origin: int, method: str, information: str) -> float:
-    """Return the score of one method on the days below half availability."""
-    rows = table(origin, "scores_horizon.parquet").filter(
-        pl.col("information") == information,
-        run_filter(origin, method),
-        pl.col("k").is_in(CONTEXTS),
-        pl.col("stratum") == "below half",
-    )
-    return rows.select(pl.col("crps_sum").sum()).item() / rows.select(pl.col("cells").sum()).item()
-
-
-under_plan = {m: [stockout_score(o, m, "planned") for o in ORIGINS] for m in METHODS}
-recorded = {m: [stockout_score(o, m, "realized") for o in ORIGINS] for m in METHODS}
-change = {
-    m: [100 * (r / p - 1) for r, p in zip(recorded[m], under_plan[m], strict=True)]
-    for m in METHODS
+# The lift of LightGBM, split by the days whose availability goes to one
+SPLIT = {
+    "full availability, own day": "Own day",
+    "full availability, other days": "Other $13$ days",
+    "full availability": "All $14$ days",
 }
-for m in ("amortized", "LightGBM", REPEATED):
-    check(
-        f"stockout days of {m}: the change as in the check above",
-        [round(-v, 9) for v in change[m]],
-        [round(below_half_change(o, m), 9) for o in ORIGINS],
+
+
+def split_lifts(origin: int, scenario: str) -> pl.DataFrame:
+    """Return the lift of LightGBM of every cold series under one scenario, in percent."""
+    totals = (
+        table(origin, "counterfactual.parquet")
+        .filter(pl.col("method") == "LightGBM")
+        .group_by("unique_id", "scenario")
+        .agg(pl.col("mean").sum(), pl.col("availability").first())
     )
+    plan = totals.filter(pl.col("scenario") == "plan").select(
+        "unique_id", pl.col("availability").alias("plan"), pl.col("mean").alias("planned")
+    )
+    return (
+        totals.filter(pl.col("scenario") == scenario)
+        .join(plan, on="unique_id")
+        .with_columns((100 * (pl.col("mean") / pl.col("planned") - 1)).alias("lift"))
+    )
+
+
+def split_statistic(scenario: str, statistic: pl.Expr) -> list[float]:
+    """Return a statistic of the lifts of LightGBM under one scenario, per origin."""
+    return [split_lifts(o, scenario).select(statistic).item() for o in ORIGINS]
+
+
+low_lifts = pl.col("lift").filter(pl.col("plan") < 0.8)
+high_lifts = pl.col("lift").filter(pl.col("plan") > 0.9, pl.col("plan") < 1)
+share_negative = 100 * (pl.col("lift") < 0).mean()
+split_negative = {s: split_statistic(s, share_negative) for s in SPLIT}
+split_low = {s: split_statistic(s, low_lifts.median()) for s in SPLIT}
 build(
-    "tbl-stockout",
-    [(NAMES[m], [number(v, 0, r"\%", sign=True) for v in change[m]]) for m in METHODS],
+    "tbl-lift-split",
+    [
+        block("Series with a negative lift"),
+        *[(label, [number(v, 1, r"\%") for v in split_negative[s]]) for s, label in SPLIT.items()],
+        block("Median lift of the series with a plan below $80\\%$"),
+        *[
+            (label, [number(v, 1, r"\%", sign=True) for v in split_low[s]])
+            for s, label in SPLIT.items()
+        ],
+    ],
 )
-build("tbl-stockout-planned", score_rows(under_plan, 2))
-build("tbl-stockout-recorded", score_rows(recorded, 2))
-model_and_lightgbm = [
-    -v for m in ("amortized", "svi", "svi (base prior)", "LightGBM") for v in change[m]
-]
-check("stockout days, the model and LightGBM fall by (%)", span(model_and_lightgbm, 0), (29, 77))
 check(
-    "stockout days, Chronos-2 falls by at most (%)",
-    round(max(-v for m in (AHEAD, REPEATED) for v in change[m])),
-    6,
+    "split of the lift: the rows of all days are those of the lift table",
+    (
+        split_negative["full availability"] == negative["LightGBM"],
+        split_low["full availability"] == per_origin("LightGBM", low),
+    ),
+    (True, True),
+)
+own, other = "full availability, own day", "full availability, other days"
+check(
+    "own day, plan below 80%: every lift is positive, and the median (%)",
+    (min(split_statistic(own, low_lifts.min())) > 0, span(split_low[own], 1)),
+    (True, (6.7, 10.6)),
+)
+check("own day: series with a negative lift (%)", span(split_negative[own], 1), (16.5, 44.5))
+check(
+    "own day, plan above 90% and below 1: negative lifts (%) and the median (%)",
+    (
+        span(split_statistic(own, 100 * (high_lifts < 0).mean()), 1),
+        span(split_statistic(own, high_lifts.median()), 1),
+    ),
+    ((60.4, 86.4), (-0.7, -0.1)),
+)
+from_high_plans = (
+    100 * ((pl.col("lift") < 0) & (pl.col("plan") > 0.9)).sum() / (pl.col("lift") < 0).sum()
+)
+check(
+    "own day: smallest share of the negative lifts that come from a plan above 90% (%)",
+    round(min(split_statistic(own, from_high_plans))),
+    75,
+)
+check("other days: series with a negative lift (%)", span(split_negative[other], 1), (90.5, 95.5))
+check(
+    "other days, plan below 80%: every lift is negative, and the median (%)",
+    (max(split_statistic(other, low_lifts.max())) < 0, span(split_low[other], 1)),
+    (True, (-24.1, -18.6)),
 )
 
 # The cost
@@ -1365,30 +1370,47 @@ build(
 )
 
 # The demand figure and the claims of the text on the tables
-example_ids = (
-    table(76, "example_series.parquet")["unique_id"].unique(maintain_order=True).to_list()
+forecast_days = table(76, "cold_series.parquet").filter(
+    pl.col("ds") >= pl.lit(panel[76]["origin"]).str.to_date()
+)
+spread = (
+    forecast_days.group_by("unique_id")
+    .agg(
+        pl.col("availability").std().alias("spread"),
+        (pl.col("availability") == 0).any().alias("empty"),
+    )
+    .sort("spread", "unique_id", descending=[True, False])
+)
+demand_ids = spread["unique_id"].head(6).to_list()
+check(
+    "series of the demand figure: the highest standard deviation of the availability",
+    demand_ids,
+    ["63::117", "195::300", "662::309", "231::300", "179::300", "371::300"],
+)
+check(
+    "cold series with a day without stock (%), and whether the six of the figure have one",
+    (
+        round(100 * spread.select(pl.col("empty").mean()).item(), 1),
+        spread["empty"].head(6).all(),
+    ),
+    (18.5, True),
 )
 demand = (
     table(76, "counterfactual.parquet")
-    .filter(pl.col("method") == "amortized", pl.col("unique_id").is_in(example_ids))
+    .filter(pl.col("method") == "amortized", pl.col("unique_id").is_in(demand_ids))
     .pivot(on="scenario", index=["unique_id", "ds"], values="mean")
-    .join(
-        table(76, "example_series.parquet").select("unique_id", "ds", "y", "availability"),
-        on=["unique_id", "ds"],
-    )
+    .join(forecast_days, on=["unique_id", "ds"])
 )
-worst = demand.sort("availability").row(0, named=True)
+empty = demand.filter(pl.col("unique_id") == demand_ids[0], pl.col("availability") == 0).sort("ds")
 check(
-    "the day of the demand figure with the lowest availability",
+    "first series of the demand figure: days without stock, sales and the two forecasts",
     (
-        worst["unique_id"],
-        str(worst["ds"]),
-        round(100 * worst["availability"]),
-        worst["y"],
-        round(worst["recorded availability"], 1),
-        round(worst["full availability"], 1),
+        [str(day) for day in empty["ds"]],
+        empty["y"].sum(),
+        span(empty["recorded availability"].to_list(), 1),
+        span(empty["full availability"].to_list(), 1),
     ),
-    ("124::117", "2024-06-14", 12, 0.9, 0.9, 3.6),
+    (["2024-06-18", "2024-06-19", "2024-06-20", "2024-06-21"], 0.0, (0.1, 0.1), (2.1, 2.4)),
 )
 check(
     "days with a full shelf: largest gap between the two forecasts",
@@ -1406,23 +1428,129 @@ over = (
     )["over"]
     .to_list()
 )
-check("demand forecast over the sales forecast, six series (%)", span(over, 1), (0.8, 9.7))
+check("demand forecast over the sales forecast, six series (%)", span(over, 0), (26, 46))
+over_all = (
+    table(76, "counterfactual.parquet")
+    .filter(pl.col("method") == "amortized")
+    .pivot(on="scenario", index=["unique_id", "ds"], values="mean")
+    .group_by("unique_id")
+    .agg(
+        (
+            100 * (pl.col("full availability").sum() / pl.col("recorded availability").sum() - 1)
+        ).alias("over")
+    )
+)
 check(
-    "commits of the counterfactual stages",
-    {
-        stage: {
-            line["commit"][:7]
-            for o in ORIGINS
-            for line in map(
-                json.loads,
-                (Path("results") / f"origin_{o}" / "runs.jsonl").read_text().splitlines(),
-            )
-            if line["stage"] == stage
-            and not (stage == "counterfactual" and line["commit"].startswith("9e1bec1"))
-        }
-        for stage in ("counterfactual", "counterfactual_chronos")
-    },
-    {"counterfactual": {"8edf5da"}, "counterfactual_chronos": {"9e1bec1"}},
+    "demand forecast over the sales forecast, median of the cold series (%)",
+    (over_all.height, round(over_all.select(pl.col("over").median()).item(), 1)),
+    (200, 7.7),
+)
+
+
+def last_commits(stage: str) -> set[str]:
+    """Return the commit of the last run of a stage at every origin."""
+    commits = set()
+    for o in ORIGINS:
+        log = (Path("results") / f"origin_{o}" / "runs.jsonl").read_text().splitlines()
+        runs = [line for line in map(json.loads, log) if line["stage"] == stage]
+        commits.add(runs[-1]["commit"][:7])
+    return commits
+
+
+check(
+    "commits of the last run of the counterfactual stages",
+    {stage: last_commits(stage) for stage in ("counterfactual", "counterfactual_chronos")},
+    {"counterfactual": {"6159abf"}, "counterfactual_chronos": {"9e1bec1"}},
+)
+
+# The scores with three days of context, and how far apart the six methods are
+context_scores = {o: score_by_context(o) for o in ORIGINS}
+
+
+def scores_at(origin: int, k: int) -> dict[str, float]:
+    """Return the score of the six methods of the scores figure at one context length."""
+    rows = context_scores[origin].filter(pl.col("k") == k)
+    return dict(rows.select("method", "crps").iter_rows())
+
+
+short = {o: scores_at(o, 3) for o in ORIGINS}
+ranks = {
+    m: [sorted(short[o], key=short[o].__getitem__).index(m) + 1 for o in ORIGINS] for m in FIGURE
+}
+check("three days: rank of the network among the six methods", ranks["amortized"], [2, 2, 2, 1])
+check(
+    "three days: methods among the two lowest scores at every origin",
+    [m for m in FIGURE if max(ranks[m]) <= 2],
+    ["amortized"],
+)
+check(
+    "three days: largest gap to the lowest score of an origin (%)",
+    [
+        round(100 * max(short[o][m] / min(short[o].values()) - 1 for o in ORIGINS), 1)
+        for m in ("amortized", REFIT, "LightGBM")
+    ],
+    [6.8, 12.0, 22.8],
+)
+mean_short = {m: sum(short[o][m] for o in ORIGINS) / len(ORIGINS) for m in FIGURE}
+check(
+    "three days: mean score over the origins, and the method with the lowest one",
+    (
+        [round(mean_short[m], 2) for m in ("amortized", REFIT, "LightGBM")],
+        min(mean_short, key=mean_short.__getitem__),
+    ),
+    ([1.46, 1.48, 1.55], "amortized"),
+)
+check(
+    "three days: the method with the lowest score at each origin",
+    [min(short[o], key=short[o].__getitem__) for o in ORIGINS],
+    [REFIT, "LightGBM", "LightGBM", "amortized"],
+)
+gaps = {
+    k: [max(scores_at(o, k).values()) - min(scores_at(o, k).values()) for o in ORIGINS]
+    for k in CONTEXTS
+}
+check(
+    "gap between the highest and the lowest score at origins 48, 62 and 76: 3 and 28 days",
+    (span(gaps[3][1:], 2), span(gaps[28][1:], 2)),
+    ((0.34, 0.54), (0.12, 0.16)),
+)
+check(
+    "the same gap at origin 34: 3 and 28 days",
+    (round(gaps[3][0], 2), round(gaps[28][0], 2)),
+    (0.32, 0.59),
+)
+check(
+    "origins 48, 62 and 76: more than half of the fall of the gap is between 3 and 7 days",
+    all(gaps[3][i] - gaps[7][i] > 0.5 * (gaps[3][i] - gaps[28][i]) for i in (1, 2, 3)),
+    True,
+)
+check(
+    "origin 34: the score of LightGBM rises with the context",
+    [scores_at(34, k)["LightGBM"] for k in CONTEXTS]
+    == sorted(scores_at(34, k)["LightGBM"] for k in CONTEXTS),
+    True,
+)
+
+# What is paid once per forecast date, and the refit on the whole history
+check(
+    "warm fit, simulation and training: about 12 minutes at every origin",
+    all(abs((summary(o, "warm.json")["seconds"] + once[o]) / 60 - 12) < 0.6 for o in ORIGINS),
+    True,
+)
+check(
+    "refit: origins where the whole history has a higher score than the last 28 days",
+    [o for o in ORIGINS if crps(o, REFIT, (o,)) > crps(o, REFIT, (28,))],
+    [34, 48, 76],
+)
+check(
+    "refit at origin 76: the whole history and the last 28 days",
+    (round(crps(76, REFIT, (76,)), 3), round(crps(76, REFIT, (28,)), 3)),
+    (1.444, 1.407),
+)
+check(
+    "population prior against the inference method: largest difference of the network (%)",
+    max(abs(v) for v in percents("amortized", REFIT, "all")),
+    1.7,
 )
 check("origin 34 fails at every context length", any(passes[k][0] for k in CONTEXTS), False)
 check(
