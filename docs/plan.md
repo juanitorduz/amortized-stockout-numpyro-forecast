@@ -4,7 +4,11 @@
 
 **What it fixes.** Section 8 has the metric, the primary endpoint and the bootstrap. Section 10 has the verdict rule and the claims C1 to C5. Section 5 has the two treatments of the dynamics and when one is chosen. Section 3 has the two origins and the two information sets.
 
-**What happened differently.** The notebook lists the deviations (*The Study History*). The later plan for the response to the review is `docs/review_response.md`.
+**What happened differently.** The notebook lists the deviations (*The Study History*).
+
+**Amendment of 2026-12-18: the inputs of LightGBM and a third run.** A review of pull request 9 traced the negative lift of LightGBM at full availability to its features: each daily model read the availability of all $14$ forecast days and of no context day (section 7). The change has two parts. First, LightGBM now reads the availability of the context days, which is a correctness fix under the rule of `AGENTS.md`, as a forecast is served the context window and the benchmark read only its sales.
+
+Second, the model of a forecast day no longer reads the availability of the other $13$ forecast days. This part is a design choice and not a correctness fix: it was made among four feature sets after their lifts had been seen at the four origins, and under the rule it would be a variant with a row of its own. By decision of the author it replaces the `LightGBM` row instead, and every stage runs a third time at the four origins. `results/second_run/` keeps the scores, the comparisons and the counterfactual forecasts of the run before the change, and the notebook compares the two runs (*The Study History*).
 
 ---
 

@@ -18,7 +18,7 @@ from src.benchmarks import (
     CHRONOS_REPEATED,
     COVARIATES,
     LightGBMFit,
-    _with_leads,
+    _with_inputs,
     chronos_quantiles,
     fit_lightgbm,
     lightgbm_crossed_share,
@@ -241,15 +241,46 @@ def test_lightgbm_forecast_of_day_10_reads_the_input_of_day_10(
     assert (medians[1.0] > 1.5 * medians[0.2]).all()
 
 
+def test_lightgbm_forecast_of_a_day_reads_the_availability_of_no_other_forecast_day(
+    stockout_panel: pl.DataFrame,
+) -> None:
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    day_10 = pl.col("ds") == LATE_ORIGIN + timedelta(days=9)
+    model = _fit(stockout_panel, 7)
+    full_on_the_other_days = ahead.with_columns(
+        pl.when(day_10).then(pl.col("availability")).otherwise(1.0).alias("availability")
+    )
+    forecasts = [
+        lightgbm_quantiles(model, context, inputs).filter(day_10).sort("unique_id")
+        for inputs in (ahead, full_on_the_other_days)
+    ]
+    assert forecasts[0].equals(forecasts[1])
+
+
+def test_lightgbm_forecast_reads_the_availability_of_the_context(
+    stockout_panel: pl.DataFrame,
+) -> None:
+    """The same sales at half the availability mean a level twice as high."""
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
+    model = _fit(stockout_panel, 7)
+    scarce = context.with_columns((pl.col("availability") / 2).alias("availability"))
+    reference = lightgbm_quantiles(model, context, ahead).sort("unique_id", "ds")
+    changed = lightgbm_quantiles(model, scarce, ahead).sort("unique_id", "ds")
+    assert np.mean(changed["q50"].to_numpy() > reference["q50"].to_numpy()) > 0.9
+
+
 def test_planned_training_rows_read_the_mean_availability_of_the_days_before() -> None:
     availability = np.array([[1.0, 0.5, 0.0, 1.0, 0.5, 1.0]])
     panel = _make_panel(np.ones((1, 6)), availability, n_cold=0)
-    planned = _with_leads(panel, horizon=2, plan_days=2)
-    recorded = _with_leads(panel, horizon=2)
+    planned = _with_inputs(panel, horizon=2, k=2, plan_days=2)
+    recorded = _with_inputs(panel, horizon=2, k=2)
 
     for column in ("availability_lead0", "availability_lead1"):
         assert planned[column].to_list() == [None, 1.0, 0.75, 0.25, 0.5, 0.75]
     assert recorded["availability_lead1"].to_list() == [0.5, 0.0, 1.0, 0.5, 1.0, None]
+    assert recorded["availability_lag2"].to_list() == [None, None, 1.0, 0.5, 0.0, 1.0]
+    assert recorded["availability_mean"].to_list() == [None, 1.0, 0.75, 0.25, 0.5, 0.75]
+    assert "availability_lag3" not in recorded.columns
     other = [name for name in planned.columns if not name.startswith("availability")]
     assert planned.select(other).equals(recorded.select(other))
 
@@ -282,7 +313,7 @@ def test_the_last_training_rows_read_the_inputs_of_the_forecast_days(
     day_9 = ahead.filter(pl.col("ds") == LATE_ORIGIN + timedelta(days=8)).sort("unique_id")
 
     assert last_row["availability_lead9"].to_list() == day_9["availability"].to_list()
-    assert rows.null_count().sum_horizontal().item() == 0
+    assert rows.select(pl.col("^.*_lead.*$")).null_count().sum_horizontal().item() == 0
     assert rows.select("unique_id", "ds", "y").equals(
         train.sort("unique_id", "ds").select("unique_id", "ds", "y")
     )

@@ -1,8 +1,8 @@
 {
-  "seconds": 118.11910416698083,
+  "seconds": 116.9736373750493,
   "steps": 60000,
   "final_loss": 58894.61328125,
-  "loss_change_over_last_5_percent": -0.0006435513496398926,
+  "loss_change_over_last_5_percent": -0.0006434917449951172,
   "sample_crps": 1.1555205583572388,
   "crps": {
     "panel model": 1.207,

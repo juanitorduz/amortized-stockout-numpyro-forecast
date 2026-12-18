@@ -28,6 +28,8 @@ STAGES = (
     "nixtla",
     "lightgbm",
     "chronos",
+    "counterfactual",
+    "counterfactual_chronos",
     "score",
 )
 NUM_COLD, HORIZON = 4, 11
@@ -188,6 +190,26 @@ def test_the_networks_of_two_origins_do_not_share_a_seed(run: ModuleType) -> Non
     assert seeds[62] == [
         run.integer_seed(run.stream(run.CONFIGS[62], "train", 1, s)) for s in range(5)
     ]
+
+
+def test_the_full_scenario_differs_from_the_plan_in_the_availability_alone(
+    run: ModuleType,
+) -> None:
+    days = [FIRST_DAY + timedelta(days=day) for day in range(3)]
+    plan = pl.DataFrame(
+        {
+            "unique_id": ["a"] * 3,
+            "ds": days,
+            "availability": [0.5, 0.6, 0.7],
+            "activity_flag": [0.0, 1.0, 0.0],
+        }
+    )
+
+    scenarios = run.counterfactual_scenarios({"planned": plan})
+
+    assert scenarios["plan"].equals(plan)
+    assert scenarios[run.FULL_AVAILABILITY]["availability"].to_list() == [1.0, 1.0, 1.0]
+    assert scenarios[run.FULL_AVAILABILITY].drop("availability").equals(plan.drop("availability"))
 
 
 def test_the_thirds_of_the_horizon_split_the_14_days_into_5_5_and_4(run: ModuleType) -> None:
@@ -418,11 +440,21 @@ def test_every_run_is_scored_on_every_cold_series(run: ModuleType, results: Path
     assert (series_per_run["unique_id"] == NUM_COLD).all()
     assert np.isfinite(scores["crps"].to_numpy()).all()
     assert (scores["crps"] >= 0).all()
-    methods = ("amortized", "svi", "LightGBM", "Naive", "population", "prior", CHRONOS_AHEAD)
+    methods = (
+        "amortized",
+        "svi (population prior)",
+        "svi (base prior)",
+        "LightGBM",
+        "Naive",
+        "population",
+        "prior",
+        CHRONOS_AHEAD,
+    )
     lengths = {method: set(scores.filter(pl.col("method") == method)["k"]) for method in methods}
     assert lengths == {
         "amortized": {3, 7},
-        "svi": {3, 7, 24},
+        "svi (population prior)": {3, 7, 24},
+        "svi (base prior)": {3, 7, 24},
         "LightGBM": {3, 7},
         "Naive": {3, 7, 24},
         "population": {0},
@@ -453,9 +485,17 @@ def test_the_verdicts_are_those_of_the_rule_of_the_package(results: Path) -> Non
     ]
     assert comparisons["verdict"].to_list() == expected
     assert set(comparisons["k"]) == {"all", "3", "7"}
-    assert set(comparisons.filter(pl.col("method") == "svi")["reference"]) == {"svi (base prior)"}
+    refit = comparisons.filter(pl.col("method") == "svi (population prior)")
+    assert set(refit["reference"]) == {"svi (base prior)"}
     amortized = comparisons.filter(pl.col("method") == "amortized", pl.col("k") == "all")
-    references = {"svi", "LightGBM", "Naive", CHRONOS_REPEATED, CHRONOS_AHEAD}
+    references = {
+        "svi (population prior)",
+        "svi (base prior)",
+        "LightGBM",
+        "Naive",
+        CHRONOS_REPEATED,
+        CHRONOS_AHEAD,
+    }
     assert references <= set(amortized["reference"])
 
 
@@ -539,7 +579,7 @@ def test_only_the_methods_that_read_the_inputs_differ_between_the_information_se
     )
     readers = (
         "amortized",
-        "svi",
+        "svi (population prior)",
         "LightGBM",
         "Chronos-2 + covariates",
         CHRONOS_REPEATED,
@@ -559,6 +599,31 @@ def test_only_the_methods_that_read_the_inputs_differ_between_the_information_se
     for method in readers:
         assert not np.allclose(medians[method, "planned"], medians[method, "realized"]), method
     assert not np.allclose(medians[CHRONOS_REPEATED, "planned"], medians[CHRONOS_AHEAD, "planned"])
+
+
+@pytest.mark.slow
+def test_a_forecast_that_is_not_the_scored_one_is_refused(
+    run: ModuleType,
+    cfg: Any,
+    study: Path,
+    forecasts: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(study)
+    is_run = (pl.col("information") == "realized") & (pl.col("dynamics") == "none")
+    stored = forecasts.filter(pl.col("method") == "LightGBM", is_run, pl.col("seed") == 0)
+    scored = {"information": "realized", "dynamics": "none"}
+    forecast = stored.filter(pl.col("k") == 7)
+
+    run.check_scored(cfg, "lightgbm", forecast, k=7, **scored)
+    for changed in (
+        forecast.with_columns(pl.col("q50") * 1.01),
+        forecast.head(forecast.height - 1),
+    ):
+        with pytest.raises(RuntimeError, match="not the one the study scored"):
+            run.check_scored(cfg, "lightgbm", changed, k=7, **scored)
+    with pytest.raises(RuntimeError, match="not the one the study scored"):
+        run.check_scored(cfg, "lightgbm", stored.filter(pl.col("k") == 3), k=7, **scored)
 
 
 @pytest.mark.slow
