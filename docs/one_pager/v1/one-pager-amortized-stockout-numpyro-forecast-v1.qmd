@@ -67,7 +67,7 @@ We study a Bayesian time series model of retail demand on the [FreshRetailNet-50
 For this purpose, we compare four approaches:
 
 - The **refit** fits our Bayesian model to every batch of new series with stochastic variational inference (SVI).
-- The **network** is the amortized Bayesian model. It returns the posterior of the same model without a new fit.
+- The **network** is the **amortized** Bayesian model. It returns the posterior of the same model without a new fit.
 - **LightGBM** is a tree-based model that we train on the series with a long history.
 - **Chronos-2** is a pretrained model that we use without any training.
 
