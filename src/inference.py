@@ -28,7 +28,8 @@ from numpyro.infer.initialization import init_to_median
 from numpyro_forecast import draw_posterior
 from numpyro_forecast.typing import ForecastModel
 
-from src.model import COORDINATES, DYNAMICS, STATE, Prior, base_prior
+from src.model import Prior, base_prior
+from src.names import COORDINATES, DYNAMICS, STATE, Site
 
 Array = jax.Array
 
@@ -185,7 +186,7 @@ def pooled_parameters(
     ValueError
         If ``k`` is negative or larger than the fitted window.
     """
-    u, level, slope = posterior["u"], posterior["level"], posterior["slope"]
+    u, level, slope = posterior[Site.U], posterior[Site.LEVEL], posterior[Site.SLOPE]
     num_days = level.shape[1]
     if not 0 <= k <= num_days:
         msg = f"k must be between 0 and the {num_days} fitted days, got {k}"
@@ -223,7 +224,7 @@ def population_prior(
     k
         Days of history of the new series, between zero and the fitted length.
     dynamics
-        ``"fitted"`` keeps the pooled values of the `~src.model.DYNAMICS`
+        ``"fitted"`` keeps the pooled values of the `~src.names.DYNAMICS`
         coordinates. ``"base"`` resets them to the base prior, independent of
         the other coordinates: mean-field SVI over a sampled path shrinks the
         scales of the random walk, and this option does not pass that on.
@@ -261,7 +262,7 @@ def population_draws(
     """Draw the parameters of new series from the pooled vectors of the warm series.
 
     This is `population_prior()` without its Normal: every draw is one row of
-    `pooled_parameters()`. With ``dynamics="base"`` the `~src.model.DYNAMICS`
+    `pooled_parameters()`. With ``dynamics="base"`` the `~src.names.DYNAMICS`
     coordinates of each draw are independent draws of the base prior, as in
     the population prior.
 

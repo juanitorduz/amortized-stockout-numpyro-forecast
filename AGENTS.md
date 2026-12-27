@@ -21,10 +21,11 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## Conventions
 
-- **Array layout:** time at axis `-2`, the series axis at `-1`, batch axes to the left. Sales are `(time, series)`; the model inputs are `(input, time, series)` in the order of `src.data.INPUTS`.
+- **Array layout:** time at axis `-2`, the series axis at `-1`, batch axes to the left. Sales are `(time, series)`; the model inputs are `(input, time, series)` in the order of `src.names.INPUTS`.
 - **Functional style:** plain functions and `NamedTuple` containers, no class hierarchy, no global state. The model is one module-level function `(covariates, data=None, *, prior, scale=None)`; bind `prior` and `scale` with `functools.partial`.
 - **`rng_key` first:** every function that consumes JAX randomness takes `rng_key` as its first parameter, required and positional.
 - **No nested functions.** The import hook decorates a nested function again on every call, and a decorated nested function cannot be pickled for joblib. Use a module-level function and `functools.partial`.
+- **Names:** the columns, sites, coordinates, method labels, dictionary keys and download locations of `src/` live in `src/names.py`, each as a `Final` string attribute of a plain class (`Column.DS`, `Site.LEVEL`, `Method.LIGHTGBM`). The ordered tuples built from them (`INPUTS`, `COORDINATES`, `TARGETS`) are there too. Code in `src/` imports the constant. The tests keep the literals, as they pin the values. The values never change, since the tables in `results/` store them. `src/names.py` imports nothing from the package and has no test file of its own. An option of a `Literal` hint and a column that lives inside one function stay literals, and a numeric setting stays in the module that uses it.
 - **Integer literals:** write integers with four or more digits with underscore separators (`60_000`).
 - **Runtime type checks:** `src/__init__.py` installs the jaxtyping import hook with beartype, so every function is checked at call time without a decorator. A module is only checked if it is imported inside the `install_import_hook` block: add every new module there.
 - **Optional libraries:** `torch`, `chronos`, `statsforecast`, `mlforecast` and `lightgbm` are imported inside the functions that use them. `import src` must load none of them (CI checks this). LightGBM and torch must not be imported in one process on macOS: they ship two OpenMP runtimes and crash.

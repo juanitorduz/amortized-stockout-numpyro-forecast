@@ -14,9 +14,6 @@ from conftest import FIRST_DAY
 from scipy.stats import norm
 
 from src.benchmarks import (
-    CHRONOS_AHEAD,
-    CHRONOS_REPEATED,
-    COVARIATES,
     MAX_LAG,
     LightGBMFit,
     _with_inputs,
@@ -31,13 +28,12 @@ from src.benchmarks import (
 from src.data import (
     PANEL_SCHEMA,
     PLAN_WINDOW,
-    QUANTILE_COLUMNS,
-    QUANTILES,
     Information,
     context_window,
     forecast_window,
     inputs_ahead,
 )
+from src.names import COVARIATES, QUANTILE_COLUMNS, QUANTILES, Method
 
 LATE_ORIGIN = FIRST_DAY + timedelta(days=45)
 
@@ -504,7 +500,7 @@ def test_chronos_cross_learning_adds_the_warm_series_and_returns_the_cold_ones(
     assert past.filter(pl.col("unique_id").is_in(cold)).height == context.height
     assert sorted(future["unique_id"].unique()) == sorted(cold + warm)
     assert sorted(forecast["unique_id"].unique()) == cold
-    assert set(forecast["method"]) == {CHRONOS_REPEATED}
+    assert set(forecast["method"]) == {Method.CHRONOS_REPEATED}
 
 
 def test_chronos_cross_learning_repeats_the_last_inputs_of_the_warm_series(
@@ -536,7 +532,7 @@ def test_chronos_cross_learning_hands_over_the_inputs_ahead_of_the_warm_series(
 
     assert handed.equals(warm_ahead.select(handed.columns).sort("unique_id", "ds"))
     assert handed.height == train["unique_id"].n_unique() * 5
-    assert set(forecast["method"]) == {CHRONOS_AHEAD}
+    assert set(forecast["method"]) == {Method.CHRONOS_AHEAD}
     assert sorted(forecast["unique_id"].unique()) == sorted(context["unique_id"].unique())
 
 

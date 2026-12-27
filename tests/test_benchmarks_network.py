@@ -9,8 +9,9 @@ from datetime import date
 import polars as pl
 import pytest
 
-from src.benchmarks import CHRONOS_REPEATED, chronos_quantiles, load_chronos
+from src.benchmarks import chronos_quantiles, load_chronos
 from src.data import context_window, forecast_window, inputs_ahead
+from src.names import Method
 
 
 @pytest.mark.network
@@ -26,6 +27,6 @@ def test_chronos_real_model_forecasts_from_two_days_of_context(
     forecast = chronos_quantiles(
         context, ahead, covariates=True, train=train, pipeline=load_chronos()
     )
-    assert set(forecast["method"]) == {CHRONOS_REPEATED}
+    assert set(forecast["method"]) == {Method.CHRONOS_REPEATED}
     assert forecast.select("unique_id", "ds").equals(ahead.select("unique_id", "ds"))
     assert (forecast["q95"] > forecast["q05"]).all()

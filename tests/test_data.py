@@ -9,11 +9,7 @@ import pytest
 from conftest import FIRST_DAY, make_raw
 
 from src.data import (
-    FEATURES,
     FORECAST_SCHEMA,
-    INPUTS,
-    QUANTILE_COLUMNS,
-    QUANTILES,
     Information,
     build_panel,
     context_window,
@@ -24,6 +20,7 @@ from src.data import (
     sales_weighted_availability,
     to_arrays,
 )
+from src.names import FEATURES, INPUTS, QUANTILE_COLUMNS, QUANTILES
 
 
 def _stock_status(out_of_stock_hours: list[int]) -> list[int]:

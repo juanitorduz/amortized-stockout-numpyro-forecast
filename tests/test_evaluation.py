@@ -7,7 +7,6 @@ import polars as pl
 import pytest
 from numpyro_forecast.metrics import crps_empirical
 
-from src.data import QUANTILE_COLUMNS, QUANTILES
 from src.evaluation import (
     Comparison,
     paired_bootstrap,
@@ -15,6 +14,7 @@ from src.evaluation import (
     score_forecasts,
     verdict,
 )
+from src.names import QUANTILE_COLUMNS, QUANTILES
 
 DAYS = [date(2024, 6, 1) + timedelta(days=d) for d in range(3)]
 

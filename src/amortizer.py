@@ -34,13 +34,10 @@ import numpy as np
 from jax import random
 from jaxtyping import Bool, Float
 
-from src.data import FEATURES
-from src.model import COORDINATES, SCALE, Prior, end_of_window, simulate
+from src.model import Prior, end_of_window, simulate
+from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
 
 Array = jax.Array
-
-TARGETS = (SCALE, *COORDINATES)
-"""The coordinates of the network's target vector, in order."""
 
 
 class Windows(NamedTuple):
@@ -91,8 +88,8 @@ def simulate_windows(
         name: np.asarray(value[0])
         for name, value in simulate(rng_key, inputs, prior=prior).items()
     }
-    theta = end_of_window(draw["u"], draw["level"][:k], draw["slope"][:k])
-    return Windows(theta=theta, sales=draw["obs"][:k], future=draw["obs"][k:])
+    theta = end_of_window(draw[Site.U], draw[Site.LEVEL][:k], draw[Site.SLOPE][:k])
+    return Windows(theta=theta, sales=draw[Site.OBS][:k], future=draw[Site.OBS][k:])
 
 
 def network_inputs(
@@ -186,10 +183,10 @@ def simulate_training_set(
         observed.append(mask)
         lengths.append(np.full(num_per_k, k))
     return {
-        "theta": np.concatenate(theta).astype(np.float32),
-        "context": np.concatenate(context),
-        "observed": np.concatenate(observed),
-        "k": np.concatenate(lengths),
+        TrainingSet.THETA: np.concatenate(theta).astype(np.float32),
+        TrainingSet.CONTEXT: np.concatenate(context),
+        TrainingSet.OBSERVED: np.concatenate(observed),
+        TrainingSet.K: np.concatenate(lengths),
     }
 
 
@@ -233,9 +230,9 @@ def build_workflow(
     keras.utils.set_random_seed(seed)
     adapter = (
         bf.Adapter()
-        .rename("theta", "inference_variables")
-        .rename("context", "summary_variables")
-        .rename("observed", "summary_mask")
+        .rename(TrainingSet.THETA, "inference_variables")
+        .rename(TrainingSet.CONTEXT, "summary_variables")
+        .rename(TrainingSet.OBSERVED, "summary_mask")
     )
     summary_network = bf.networks.RecurrentNetwork(
         summary_dim=summary_dim,
@@ -284,7 +281,7 @@ def train(
         The training and validation loss of each epoch, under ``"loss"`` and
         ``"val_loss"``.
     """
-    keys = ("theta", "context", "observed")
+    keys = (TrainingSet.THETA, TrainingSet.CONTEXT, TrainingSet.OBSERVED)
     history = workflow.fit_offline(
         data={key: training[key] for key in keys},
         epochs=epochs,
@@ -321,9 +318,11 @@ def sample_posterior(
     numpy.ndarray
         Draws of `TARGETS`, shape ``(series, draws, dim)``.
     """
-    conditions = {"context": context, "observed": observed}
+    conditions = {TrainingSet.CONTEXT: context, TrainingSet.OBSERVED: observed}
     return np.asarray(
-        estimator.sample(num_samples=num_draws, conditions=conditions, seed=seed)["theta"]
+        estimator.sample(num_samples=num_draws, conditions=conditions, seed=seed)[
+            TrainingSet.THETA
+        ]
     )
 
 
@@ -348,7 +347,7 @@ def forecast_from_draws(
     numpy.ndarray
         Sales draws in sale units, shape ``(draws, horizon, series)``.
     """
-    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))["obs"])
+    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))[Site.OBS])
 
 
 def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, " *batch"]:
@@ -370,6 +369,6 @@ def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, "
     numpy.ndarray
         The demand level of each vector.
     """
-    level = theta[..., TARGETS.index("level")]
-    launch = theta[..., TARGETS.index(f"effect_{FEATURES[-1]}")]
-    return np.asarray(np.exp(theta[..., TARGETS.index(SCALE)]) * (level + launch))
+    level = theta[..., TARGETS.index(Coordinate.LEVEL)]
+    launch = theta[..., TARGETS.index(EFFECT_COORDINATES[-1])]
+    return np.asarray(np.exp(theta[..., TARGETS.index(Coordinate.LOG_SCALE)]) * (level + launch))

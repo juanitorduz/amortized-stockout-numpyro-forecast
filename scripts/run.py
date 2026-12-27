@@ -49,7 +49,6 @@ from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
 
 from src.amortizer import (
-    TARGETS,
     build_workflow,
     demand_level,
     forecast_from_draws,
@@ -60,9 +59,6 @@ from src.amortizer import (
     train,
 )
 from src.benchmarks import (
-    CHRONOS_MODEL,
-    CHRONOS_REVISION,
-    COVARIATES,
     MAX_LAG,
     MAX_ROLLING_WINDOW,
     chronos_quantiles,
@@ -76,7 +72,6 @@ from src.benchmarks import (
 from src.data import (
     FORECAST_SCHEMA,
     PLAN_WINDOW,
-    QUANTILE_COLUMNS,
     PanelArrays,
     build_panel,
     context_window,
@@ -88,6 +83,7 @@ from src.data import (
 from src.evaluation import paired_bootstrap, quantile_forecast, score_forecasts, verdict
 from src.inference import Dynamics, fit_panel, population_draws, population_prior
 from src.model import Prior, base_prior, end_of_window, panel_model, simulate, unpack
+from src.names import COVARIATES, QUANTILE_COLUMNS, TARGETS, ChronosLocation
 
 INFORMATION = ("planned", "realized")
 """The two information sets about the availability of the forecast days."""
@@ -425,7 +421,7 @@ def repeated_input_mismatch(train: pl.DataFrame, ahead: pl.DataFrame) -> dict[st
     Returns
     -------
     dict
-        Per input of `src.benchmarks.COVARIATES`, the share of the cells of
+        Per input of `src.names.COVARIATES`, the share of the cells of
         ``ahead`` (series and day) whose value differs from the value of the
         last day of ``train`` of the same series.
     """
@@ -1348,8 +1344,8 @@ def stage_chronos(cfg: Config) -> None:
     write_json(
         cfg.results / "chronos.json",
         {
-            "model": CHRONOS_MODEL,
-            "revision": CHRONOS_REVISION,
+            "model": ChronosLocation.REPO_ID,
+            "revision": ChronosLocation.REVISION,
             "device": str(pipeline.model.device),
             "batch_size": cfg.chronos_batch_size,
             "share_of_warm_cells_where_the_repeated_input_differs": {
@@ -1507,7 +1503,7 @@ def stage_counterfactual_chronos(cfg: Config) -> None:
     """Forecast the cold series with Chronos-2: the plan, full and recorded availability.
 
     The version with covariates and cross-learning whose warm series repeat
-    their last inputs (`CHRONOS_REPEATED`), at the longest context. The
+    their last inputs (`Method.CHRONOS_REPEATED`), at the longest context. The
     availability of every cold series changes at once, so with cross-learning
     the forecast of a series can also move with the other cold series of its
     batch. The forecasts under the plan and under the recorded availability

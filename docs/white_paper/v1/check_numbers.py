@@ -592,16 +592,16 @@ check(
     (36, 63),
     "two origins share only $36$ to $63$ of them",
 )
-data_source = Path("src/data.py").read_text()
 check(
     "days of the plan",
-    int(found(r"PLAN_WINDOW = (\d+)", data_source)),
+    int(found(r"PLAN_WINDOW = (\d+)", Path("src/data.py").read_text())),
     7,
     "the mean availability over the last $7$ days of the context",
 )
 check(
     "quantile levels of the score",
-    "QUANTILES = tuple(round(0.05 * i, 2) for i in range(1, 20))" in data_source,
+    "QUANTILES: Final = tuple(round(0.05 * i, 2) for i in range(1, 20))"
+    in Path("src/names.py").read_text(),
     True,
     r"from $19$ quantiles of each forecast, from the $5\%$ to the $95\%$ level",
 )

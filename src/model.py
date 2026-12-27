@@ -53,33 +53,23 @@ from numpyro.infer.reparam import LocScaleReparam
 from numpyro_forecast import Horizon, innovations, markov_series, predict
 from scipy import special, stats
 
-from src.data import DAYS_PER_WEEK, FEATURES, WEEKDAYS
+from src.names import (
+    COORDINATES,
+    DAYS_PER_WEEK,
+    EFFECT_COORDINATES,
+    FEATURES,
+    STATE,
+    WEEKDAYS,
+    WEEKLY_COORDINATES,
+    Coordinate,
+    Plate,
+    Site,
+)
 
 Array = jax.Array
 
 BASAL_NOISE = 0.02
 """Constant part of the noise scale on the scaled axis (see the example for why)."""
-
-STATE = ("level", "slope")
-"""The state coordinates of ``u``: level and slope of the day before the window."""
-
-DYNAMICS = ("log_drift_scale", "logit_slope_damping", "log_slope_scale")
-"""The coordinates of ``u`` that set how the level moves."""
-
-COORDINATES = (
-    *STATE,
-    *DYNAMICS,
-    "log_availability_curvature",
-    "logit_floor",
-    "log_sigma",
-    "log_noise_loading",
-    *(f"weekly_{d}" for d in range(DAYS_PER_WEEK - 1)),
-    *(f"effect_{name}" for name in FEATURES),
-)
-"""The coordinates of ``u`` for a series with a known scale."""
-
-SCALE = "log_scale"
-"""The extra first coordinate of ``u`` for a series with an unknown scale."""
 
 _POSITIVE = biject_to(constraints.positive)
 _UNIT_INTERVAL = biject_to(constraints.unit_interval)
@@ -93,8 +83,8 @@ class Prior(NamedTuple):
     Attributes
     ----------
     loc
-        The mean, in the order of `COORDINATES` (preceded by `SCALE` when the
-        scale is unknown).
+        The mean, in the order of `COORDINATES` (preceded by
+        `Coordinate.LOG_SCALE` when the scale is unknown).
     scale_tril
         The lower Cholesky factor of the covariance.
     """
@@ -121,7 +111,7 @@ class SeriesParameters(NamedTuple):
     weekly
         The weekly profile, Monday first, shape ``(series, 7)``; it sums to zero.
     effects
-        The regression coefficients in `src.data.FEATURES` order, shape ``(series, 4)``.
+        The regression coefficients in `src.names.FEATURES` order, shape ``(series, 4)``.
     """
 
     scale: Float[Array, " series"]
@@ -183,20 +173,26 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
         A prior with a diagonal covariance.
     """
     marginals = {
-        "level": _unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
-        "slope": _unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
-        "log_drift_scale": _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-3.0)), "log"),
-        "logit_slope_damping": _unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
-        "log_slope_scale": _unconstrained_normal(stats.lognorm(s=1.0, scale=np.exp(-4.0)), "log"),
-        "log_availability_curvature": _unconstrained_normal(
+        Coordinate.LEVEL: _unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
+        Coordinate.SLOPE: _unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
+        Coordinate.LOG_DRIFT_SCALE: _unconstrained_normal(
+            stats.lognorm(s=1.0, scale=np.exp(-3.0)), "log"
+        ),
+        Coordinate.LOGIT_SLOPE_DAMPING: _unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
+        Coordinate.LOG_SLOPE_SCALE: _unconstrained_normal(
+            stats.lognorm(s=1.0, scale=np.exp(-4.0)), "log"
+        ),
+        Coordinate.LOG_AVAILABILITY_CURVATURE: _unconstrained_normal(
             stats.lognorm(s=0.5, scale=np.exp(1.0)), "log"
         ),
-        "logit_floor": _unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
-        "log_sigma": _unconstrained_normal(stats.halfnorm(scale=0.5), "log", "upper"),
-        "log_noise_loading": _unconstrained_normal(stats.halfnorm(scale=0.2), "log", "upper"),
+        Coordinate.LOGIT_FLOOR: _unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
+        Coordinate.LOG_SIGMA: _unconstrained_normal(stats.halfnorm(scale=0.5), "log", "upper"),
+        Coordinate.LOG_NOISE_LOADING: _unconstrained_normal(
+            stats.halfnorm(scale=0.2), "log", "upper"
+        ),
     }
-    marginals |= {f"weekly_{d}": (0.0, 0.2) for d in range(DAYS_PER_WEEK - 1)}
-    marginals |= {f"effect_{name}": (0.0, 0.5) for name in FEATURES}
+    marginals |= {name: (0.0, 0.2) for name in WEEKLY_COORDINATES}
+    marginals |= {name: (0.0, 0.5) for name in EFFECT_COORDINATES}
     ordered = [marginals[name] for name in COORDINATES]
     if log_scale is not None:
         ordered = [log_scale, *ordered]
@@ -229,19 +225,19 @@ def unpack(
     """
     if scale is None:
         scale, u = jnp.exp(u[..., 0]), u[..., 1:]
-    weekly = COORDINATES.index("weekly_0")
-    effects = COORDINATES.index(f"effect_{FEATURES[0]}")
+    weekly = COORDINATES.index(WEEKLY_COORDINATES[0])
+    effects = COORDINATES.index(EFFECT_COORDINATES[0])
     return SeriesParameters(
         scale=jnp.asarray(scale),
-        level=_coordinate(u, "level"),
-        slope=_coordinate(u, "slope"),
-        drift_scale=_POSITIVE(_coordinate(u, "log_drift_scale")),
-        slope_damping=_UNIT_INTERVAL(_coordinate(u, "logit_slope_damping")),
-        slope_scale=_POSITIVE(_coordinate(u, "log_slope_scale")),
-        availability_curvature=_POSITIVE(_coordinate(u, "log_availability_curvature")),
-        floor=_UNIT_INTERVAL(_coordinate(u, "logit_floor")),
-        sigma=_POSITIVE(_coordinate(u, "log_sigma")),
-        noise_loading=_POSITIVE(_coordinate(u, "log_noise_loading")),
+        level=_coordinate(u, Coordinate.LEVEL),
+        slope=_coordinate(u, Coordinate.SLOPE),
+        drift_scale=_POSITIVE(_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
+        slope_damping=_UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
+        slope_scale=_POSITIVE(_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
+        availability_curvature=_POSITIVE(_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)),
+        floor=_UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_FLOOR)),
+        sigma=_POSITIVE(_coordinate(u, Coordinate.LOG_SIGMA)),
+        noise_loading=_POSITIVE(_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
         weekly=jnp.asarray(_ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
         effects=u[..., effects : effects + len(FEATURES)],
     )
@@ -331,7 +327,7 @@ def panel_model(
     Parameters
     ----------
     covariates
-        The model inputs in `src.data.INPUTS` order, shape
+        The model inputs in `src.names.INPUTS` order, shape
         ``(input, duration, series)``. Days after the data are forecast.
     data
         Sales in sale units, shape ``(t_obs, series)``. ``None`` draws the
@@ -343,25 +339,25 @@ def panel_model(
         scale is the first coordinate of ``u``.
     """
     h = Horizon.from_data(covariates, data)
-    centered = numpyro.sample("centered_drift", dist.Uniform(0.0, 1.0))
-    with numpyro.plate("series", covariates.shape[-1], dim=-1):
+    centered = numpyro.sample(Site.CENTERED_DRIFT, dist.Uniform(0.0, 1.0))
+    with numpyro.plate(Plate.SERIES, covariates.shape[-1], dim=-1):
         population = dist.MultivariateNormal(prior.loc, scale_tril=prior.scale_tril)
-        theta = unpack(jnp.asarray(numpyro.sample("u", population)), scale)
+        theta = unpack(jnp.asarray(numpyro.sample(Site.U, population)), scale)
         drift = innovations(
             h,
-            "drift",
+            Site.DRIFT,
             dist.Normal(0.0, theta.drift_scale),
             reparam=LocScaleReparam(centered=centered),
         )
     slope = markov_series(
         h,
-        "slope",
+        Site.SLOPE,
         theta.slope,
         partial(_slope_transition, damping=theta.slope_damping, scale=theta.slope_scale),
     )
     # (duration, series): the level of each day, after that day's drift and slope
     level = theta.level + jnp.cumsum(drift, axis=-2) + jnp.cumsum(slope, axis=-2)
-    numpyro.deterministic("level", level)
+    numpyro.deterministic(Site.LEVEL, level)
 
     n_features = len(FEATURES)
     availability = covariates[0]
@@ -427,8 +423,8 @@ def simulate(
         dim = given.shape[-1]
         unused = Prior(loc=np.zeros(dim, np.float32), scale_tril=np.eye(dim, dtype=np.float32))
         model = partial(panel_model, prior=unused)
-        predictive = Predictive(model, posterior_samples={"u": given}, parallel=True)
+        predictive = Predictive(model, posterior_samples={Site.U: given}, parallel=True)
     draws = predictive(rng_key, jnp.asarray(covariates))
-    return {"u": draws["u"] if u is None else jnp.asarray(u)} | {
-        name: draws[name] for name in ("obs", "level", "slope")
+    return {Site.U: draws[Site.U] if u is None else jnp.asarray(u)} | {
+        name: draws[name] for name in (Site.OBS, Site.LEVEL, Site.SLOPE)
     }
