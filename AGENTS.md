@@ -164,6 +164,7 @@ Four mechanical rules hold everywhere:
 - The caption of a table is below the table, as that of a figure (`tbl-cap-location: bottom`).
 - The paper has an unnumbered *References* section before the *Appendix*, with one line per source that the text cites. Check the first author of every reference against its source.
 - The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
+- `docs/one_pager/v1/` holds a one-page pitch of the paper: the amortized model is the best balance of accuracy, interpretability, coverage and forecasts for a short history, and not the most accurate method at every date. It has short sentences of its own, and it claims nothing that the paper does not support. `check_numbers.py` builds the rows of its table and its sentences with a result from `results/`, so change both together (with `--pages`, it checks that the page is still one). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`). The `README` shows the page as an image and tells the same story: render with `make one-pager`, which updates the image, and correct the text of the `README`, as no check compares the two.
 
 ## Commands
 
@@ -174,6 +175,7 @@ make tests                # pytest in parallel
 make study ORIGIN=62      # every stage of scripts/run.py for one origin (34, 48, 62 or 76)
 make study ORIGIN=76 FORCE=1   # run again an origin whose results have been seen
 make notebook             # execute the notebook from results/
+make one-pager            # render the one-pager and its image in the README
 ```
 
 `make help` lists the targets.

@@ -1,4 +1,4 @@
-.PHONY: help setup tests isolation prek study notebook
+.PHONY: help setup tests isolation prek study notebook one-pager
 
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -27,3 +27,11 @@ study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62.
 
 notebook: ## execute the notebook in place from the tables in results/
 	uv run jupyter nbconvert --to notebook --execute --inplace notebooks/amortized_cold_start.ipynb
+
+ONE_PAGER = docs/one_pager/v1/one-pager-amortized-stockout-numpyro-forecast-v1
+
+one-pager: ## render the one-pager and the image of it in the README (needs quarto and poppler)
+	quarto render $(ONE_PAGER).qmd
+	pdftoppm -r 200 -png -singlefile $(ONE_PAGER).pdf docs/images/one-pager
+	@# A palette keeps the image below the 500 KB of the file checks, and MAXCOVERAGE keeps the colors of the figures.
+	uv run python -c "from PIL import Image; p = 'docs/images/one-pager.png'; Image.open(p).quantize(method=Image.Quantize.MAXCOVERAGE).save(p, optimize=True)"
