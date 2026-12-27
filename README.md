@@ -51,7 +51,7 @@ The verdicts compare amortized with another method on the same cold series, with
 
 This is a proof of concept on one data set. The cold series are high-volume series seen through a short window, not product launches, and their products also appear among the warm series. The four origins are windows of the same 90 days, the benchmarks are not tuned, and the availability plan is a naive one. The notebook lists these limitations, reports every method under both information sets at every origin, and lists every comparison in which the network is worse.
 
-The tables were produced by `make study` at commit `0c80db1`, where every stage of every origin last ran. `results/origin_<n>/runs.jsonl` logs every stage run. `results/first_run/` keeps the tables of the first run of origins 62 and 76, and `results/second_run/` keeps the scores, the comparisons and the counterfactual forecasts of the four origins from the run before the LightGBM fix. After those two runs, the label of the SVI refit in their tables was renamed from `svi` to `svi (population prior)`, and to `svi (base prior)` in the rows of the refit with the base prior. The plan of the study and the white paper are in `docs/`.
+The tables were produced by `make study` at commit `0c80db1`, where every stage of every origin last ran. `results/origin_<n>/runs.jsonl` logs every stage run. `results/first_run/` keeps the tables of the first run of origins 62 and 76, and `results/second_run/` keeps the scores, the comparisons and the counterfactual forecasts of the four origins from the run before the LightGBM fix. After those two runs, the label of the SVI refit in their tables was renamed from `svi` to `svi (population prior)`, and to `svi (base prior)` in the rows of the refit with the base prior. The plan of the study, the white paper and a one-page summary of it are in `docs/`.
 
 ## Reproduce
 
@@ -85,7 +85,7 @@ LightGBM and torch must not be loaded in one process on macOS: they ship two Ope
 | `scripts/run.py` | the stages of the study, their configuration and the run log |
 | `tests/` | one test file per module, and the pipeline tests |
 | `results/` | the tables of the four origins, and of the two earlier runs under `first_run/` and `second_run/` |
-| `docs/` | the plan of the study and the white paper |
+| `docs/` | the plan of the study, the white paper and its one-page summary |
 
 The package composes libraries and adds little of its own: `numpyro_forecast` and NumPyro for the model, the fit, the simulation and the forecasts, BayesFlow for the network, the Nixtla libraries and Chronos-2 for the benchmarks, `utilsforecast` for the pinball loss, SciPy for the bootstrap. `AGENTS.md` holds the conventions.
 
