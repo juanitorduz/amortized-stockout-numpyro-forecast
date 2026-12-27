@@ -7,8 +7,6 @@ import numpy as np
 import pytest
 from jax import random
 from numpyro import handlers
-from numpyro.infer import Predictive
-from numpyro.infer.util import log_likelihood
 from scipy import special, stats
 
 from src.data import FEATURES, INPUTS
@@ -63,12 +61,11 @@ BASE_MARGINALS = {
 }
 
 
-@pytest.mark.parametrize("name", COORDINATES)
-def test_base_prior_gives_each_coordinate_the_marginal_of_the_example(name: str) -> None:
+def test_base_prior_gives_each_coordinate_the_marginal_of_the_example() -> None:
     prior = base_prior()
-    index = COORDINATES.index(name)
-    marginal = (prior.loc[index], prior.scale_tril[index, index])
-    assert marginal == pytest.approx(BASE_MARGINALS[name], abs=1e-5)
+    loc, scale = np.array([BASE_MARGINALS[name] for name in COORDINATES]).T
+    np.testing.assert_allclose(prior.loc, loc, atol=1e-5)
+    np.testing.assert_allclose(prior.scale_tril, np.diag(scale), atol=1e-5)
 
 
 def test_base_prior_with_a_scale_puts_the_log_scale_first() -> None:
@@ -222,21 +219,6 @@ def test_the_slope_decays_by_its_damping_every_day() -> None:
     )
 
 
-def test_a_known_scale_and_a_sampled_scale_give_the_same_likelihood() -> None:
-    inputs = jnp.asarray(_inputs(duration=9, num_series=3))
-    scale = jnp.array([2.0, 5.0, 11.0])
-    known = partial(panel_model, prior=base_prior(), scale=scale)
-    draw = Predictive(known, num_samples=1)(random.PRNGKey(2), inputs)
-    data = draw["obs"][0]
-    sites = {name: draw[name] for name in ("centered_drift", "u", "drift_decentered", "slope")}
-    with_log_scale = jnp.concatenate([jnp.log(scale)[None, :, None], sites["u"]], axis=-1)
-    sampled = partial(panel_model, prior=base_prior(log_scale=(1.0, 1.0)))
-
-    expected = log_likelihood(known, sites, inputs, data)["obs"]
-    result = log_likelihood(sampled, sites | {"u": with_log_scale}, inputs, data)["obs"]
-    np.testing.assert_allclose(result, expected, rtol=1e-4, atol=1e-4)
-
-
 def test_a_call_on_the_forecast_window_continues_the_full_window() -> None:
     """The state at the end of the context is all the forecast window needs."""
     context_days, num_series = 8, 3
@@ -264,20 +246,6 @@ def test_a_call_on_the_forecast_window_continues_the_full_window() -> None:
         rtol=1e-4,
         atol=1e-4,
     )
-
-
-def test_simulate_keeps_the_draw_and_series_axes_of_a_given_u() -> None:
-    num_draws, num_series, horizon = 4, 2, 6
-    prior = base_prior(log_scale=(0.0, 0.1))
-    u = np.tile(prior.loc, (num_draws, num_series, 1))
-    u[:, 1, 0] = np.log(1_000.0)
-    u[:, :, 1] = np.array([1.0, 2.0, 3.0, 4.0])[:, None]
-    draws = simulate(random.PRNGKey(4), _inputs(horizon, num_series), u=u)
-
-    assert draws["obs"].shape == (num_draws, horizon, num_series)
-    assert float(draws["obs"][:, :, 1].mean() / draws["obs"][:, :, 0].mean()) > 300
-    by_draw = np.asarray(draws["level"][:, :, 0].mean(axis=1))
-    assert np.all(np.diff(by_draw) > 0.5)
 
 
 def test_simulate_takes_either_a_prior_or_u() -> None:

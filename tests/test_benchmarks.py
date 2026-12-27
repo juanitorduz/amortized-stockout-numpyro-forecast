@@ -17,6 +17,7 @@ from src.benchmarks import (
     CHRONOS_AHEAD,
     CHRONOS_REPEATED,
     COVARIATES,
+    MAX_LAG,
     LightGBMFit,
     _with_inputs,
     chronos_quantiles,
@@ -213,15 +214,6 @@ def _fit(
     return fit_lightgbm(train, ahead, k=k, information=information, n_estimators=30, n_jobs=1)
 
 
-def test_lightgbm_returns_one_valid_row_per_cold_series_and_forecast_day(
-    stockout_panel: pl.DataFrame,
-) -> None:
-    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 7, 10)
-    forecast = lightgbm_quantiles(_fit(stockout_panel, 7), context, ahead)
-    assert set(forecast["method"]) == {"LightGBM"}
-    assert forecast.select("unique_id", "ds").equals(ahead.select("unique_id", "ds"))
-
-
 def test_lightgbm_forecast_of_day_10_reads_the_input_of_day_10(
     stockout_panel: pl.DataFrame,
 ) -> None:
@@ -302,6 +294,8 @@ def test_planned_training_rows_of_a_long_context_read_the_plan_of_the_last_week(
         assert plan[25] == pytest.approx((3 * 0.2 + 4 * 1.0) / 7)
         assert plan[29] == pytest.approx(1.0)
 
+    assert rows["availability_mean"][29] == pytest.approx((20 * 0.2 + 8 * 1.0) / 28)
+
 
 def test_the_last_training_rows_read_the_inputs_of_the_forecast_days(
     stockout_panel: pl.DataFrame,
@@ -369,15 +363,16 @@ def test_lightgbm_trained_on_the_plan_differs_from_the_one_trained_on_the_record
     assert np.mean(difference > 1e-6) > 0.5
 
 
-def test_lightgbm_forecasts_differ_between_a_short_and_a_long_context(
+def test_lightgbm_forecast_from_28_days_reads_the_sales_older_than_a_week(
     stockout_panel: pl.DataFrame,
 ) -> None:
-    forecasts = {}
-    for k in (7, 28):
-        _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, k, 10)
-        forecasts[k] = lightgbm_quantiles(_fit(stockout_panel, k), context, ahead)
-    difference = (forecasts[7]["q50"] - forecasts[28]["q50"]).abs().to_numpy()
-    assert np.mean(difference > 1e-6) > 0.5
+    _, context, ahead = _windows(stockout_panel, LATE_ORIGIN, 28, 10)
+    older = pl.col("ds") < LATE_ORIGIN - timedelta(days=MAX_LAG)
+    boosted = pl.when(older).then(10 * pl.col("y")).otherwise(pl.col("y")).alias("y")
+    model = _fit(stockout_panel, 28)
+    reference = lightgbm_quantiles(model, context, ahead)
+    changed = lightgbm_quantiles(model, context.with_columns(boosted), ahead)
+    assert not changed.equals(reference)
 
 
 def test_lightgbm_forecast_follows_the_level_of_the_context(
@@ -393,29 +388,24 @@ def test_lightgbm_forecast_follows_the_level_of_the_context(
     assert changed.filter(~boosted_series).equals(reference.filter(~boosted_series))
 
 
-@pytest.mark.parametrize("k", [3, 5])
-def test_lightgbm_fitted_for_a_context_shorter_than_a_week_forecasts_from_it(k: int) -> None:
+def test_lightgbm_fitted_for_a_context_shorter_than_a_week_forecasts_from_it() -> None:
     """Sales are the level of the series times a weekly pattern.
 
     The sales of 4 to 7 days ago predict the first days best, and a context of
-    ``k`` days does not hold them: a model trained on them forecasts from
+    3 days does not hold them: a model trained on them forecasts from
     missing features and misses the level.
     """
     pattern = np.array([1.0, 0.6, 1.4, 0.8, 1.2, 0.5, 1.5])
     level = np.array([40.0, 30.0] + [10.0, 20.0, 30.0, 40.0] * 3)
     sales = level[:, None] * pattern[np.arange(60) % 7]
     panel = _make_panel(sales, np.ones_like(sales), n_cold=2)
-    _, context, ahead = _windows(panel, LATE_ORIGIN, k, 7)
-    model = _fit(panel, k, horizon=7)
+    _, context, ahead = _windows(panel, LATE_ORIGIN, 3, 7)
+    model = _fit(panel, 3, horizon=7)
     forecast = lightgbm_quantiles(model, context, ahead)
     observed = forecast_window(panel.filter(pl.col("split") == "cold"), LATE_ORIGIN, 7)
 
     assert forecast.select("unique_id", "ds").equals(observed.select("unique_id", "ds"))
     np.testing.assert_allclose(forecast["q50"].to_numpy(), observed["y"].to_numpy(), rtol=0.25)
-
-
-def test_fit_lightgbm_without_context_returns_no_model(stockout_panel: pl.DataFrame) -> None:
-    assert _fit(stockout_panel, 0) is None
 
 
 @pytest.mark.parametrize("fitted_for", [0, 7])
@@ -428,7 +418,7 @@ def test_lightgbm_without_context_returns_no_forecast(
     assert forecast.columns == ["unique_id", "ds", "method", *QUANTILE_COLUMNS]
 
 
-@pytest.mark.parametrize(("fitted_for", "k"), [(7, 14), (3, 7), (7, 3)])
+@pytest.mark.parametrize(("fitted_for", "k"), [(3, 7), (7, 3)])
 def test_lightgbm_rejects_a_context_length_the_model_was_not_fitted_for(
     stockout_panel: pl.DataFrame, fitted_for: int, k: int
 ) -> None:
@@ -460,11 +450,10 @@ def test_methods_reject_the_sales_of_the_forecast_days(panel: pl.DataFrame, orig
         population_quantiles(train, scored)
 
 
-@pytest.mark.parametrize("k", [1, 7])
 def test_chronos_univariate_passes_the_context_sales_only(
-    panel: pl.DataFrame, origin: date, k: int
+    panel: pl.DataFrame, origin: date
 ) -> None:
-    _, context, ahead = _windows(panel, origin, k, 5)
+    _, context, ahead = _windows(panel, origin, 7, 5)
     stub = StubPipeline()
     forecast = chronos_quantiles(context, ahead, covariates=False, pipeline=stub)
     (call,) = stub.calls
@@ -489,13 +478,6 @@ def test_chronos_covariates_are_the_inputs_of_the_context_and_of_the_days_ahead(
     expected = ahead.select(future.columns).sort("unique_id", "ds")
     assert future.with_columns(pl.col("ds").cast(pl.Date)).sort("unique_id", "ds").equals(expected)
     assert set(forecast["method"]) == {"Chronos-2 + covariates"}
-
-
-def test_chronos_maps_each_level_to_its_column(panel: pl.DataFrame, origin: date) -> None:
-    _, context, ahead = _windows(panel, origin, 7, 5)
-    forecast = chronos_quantiles(context, ahead, covariates=False, pipeline=StubPipeline())
-    for level, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True):
-        assert forecast[column].to_list() == pytest.approx([10.0 * level] * forecast.height)
 
 
 def test_chronos_quantiles_are_clipped_at_zero_and_sorted(

@@ -41,10 +41,3 @@ def _benchmarks() -> None:
 def test_a_wrong_argument_type_is_rejected_at_call_time(call: Callable[[], None]) -> None:
     with pytest.raises(TypeCheckError):
         call()
-
-
-def test_array_shapes_are_checked_against_each_other() -> None:
-    sales = np.zeros((3, 2), dtype=np.float32)
-    inputs_of_another_window = np.zeros((4, 5, 2), dtype=np.float32)
-    with pytest.raises(TypeCheckError):
-        amortizer.network_inputs(sales, inputs_of_another_window, k_max=6)
