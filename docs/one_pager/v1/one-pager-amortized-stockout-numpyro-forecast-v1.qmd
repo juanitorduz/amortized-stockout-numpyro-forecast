@@ -143,6 +143,13 @@ We tailor this factor to our intuition (Figure 1). With full availability, we fo
 
 ```{=latex}
 \vspace{-7pt}
+\begin{minipage}[t]{0.41\linewidth}\vspace{0pt}
+```
+
+A retailer wants to optimize the shelf (see [From Forecasts to Decisions](https://juanitorduz.github.io/forecast_to_decision/)). Hence, we need to understand how the availability of a product changes its sales. We forecast every cold series under its **plan** (the mean availability of the last $7$ days) and under full availability. The **lift** is the relative change between the two. We would expect that more availability never lowers the sales. The structure of the Bayesian model guarantees this, as its availability factor can only rise with the availability.
+
+```{=latex}
+\end{minipage}\hfill
 \begin{minipage}[t]{0.57\linewidth}\vspace{0pt}
 {\onlylifts
 {\small\bfseries\hspace*{0.208\linewidth}\clap{Network}\hspace*{0.312\linewidth}\clap{LightGBM}\hspace*{0.312\linewidth}\clap{Chronos-2}}\par
@@ -153,13 +160,6 @@ We tailor this factor to our intuition (Figure 1). With full availability, we fo
 ```{=latex}
 \par}
 \captionof{figure}{The lift of each cold series at the four dates, with $28$ days of context. For LightGBM, we use the model trained on the recorded availability.}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.41\linewidth}\vspace{0pt}
-```
-
-A retailer wants to optimize the shelf (see [From Forecasts to Decisions](https://juanitorduz.github.io/forecast_to_decision/)). Hence, we need to understand how the availability of a product changes its sales. We forecast every cold series under its **plan** (the mean availability of the last $7$ days) and under full availability. The **lift** is the relative change between the two. We would expect that more availability never lowers the sales. The structure of the Bayesian model guarantees this, as its availability factor can only rise with the availability.
-
-```{=latex}
 \end{minipage}
 \par\vspace{2pt}
 ```
