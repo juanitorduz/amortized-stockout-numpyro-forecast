@@ -17,7 +17,7 @@ from src.amortizer import (
 )
 from src.model import base_prior
 from src.names import INPUTS, TARGETS
-from src.types import Prior
+from src.types import MultivariateNormalPrior
 
 K_MAX = 6
 
@@ -33,7 +33,7 @@ def _inputs(duration: int, num_series: int, seed: int = 0) -> np.ndarray:
     return inputs
 
 
-def _steady_prior(daily_rise: float) -> Prior:
+def _steady_prior(daily_rise: float) -> MultivariateNormalPrior:
     """A prior of series whose level starts at one and rises by a fixed amount a day.
 
     The sales carry almost no noise besides the constant part of the noise scale.
@@ -50,7 +50,7 @@ def _steady_prior(daily_rise: float) -> Prior:
     }
     for name, value in steady.items():
         loc[TARGETS.index(name)] = value
-    return Prior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
+    return MultivariateNormalPrior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
 
 
 @pytest.fixture(scope="module")

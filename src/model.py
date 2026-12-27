@@ -25,8 +25,9 @@ Three things differ from the example, so that the same function serves a warm
 panel, a new series and a forecast that continues from a known state:
 
 - The parameters of a series are one vector ``u`` in unconstrained space with a
-  multivariate Normal prior, `Prior`. The prior is an argument: the base prior
-  of `base_prior()` for the warm panel, a population prior for a new series.
+  multivariate Normal prior, `MultivariateNormalPrior`. The prior is an
+  argument: the base prior of `base_prior()` for the warm panel, a population
+  prior for a new series.
 - ``u`` starts with the state $(\ell, \delta)$ of the day before the first day
   of the window. Given ``u`` the days of the window do not depend on earlier
   days, so a call on the forecast window alone continues a series.
@@ -65,7 +66,7 @@ from src.names import (
     Plate,
     Site,
 )
-from src.types import Link, Match, Prior, SeriesParameters
+from src.types import Link, Match, MultivariateNormalPrior, SeriesParameters
 
 BASAL_NOISE = 0.02
 """Constant part of the noise scale on the scaled axis (see the example for why)."""
@@ -102,7 +103,7 @@ def _unconstrained_normal(
     return float(median), float(width / NORMAL_95)
 
 
-def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
+def base_prior(log_scale: tuple[float, float] | None = None) -> MultivariateNormalPrior:
     r"""Return the priors of the example as independent Normals in unconstrained space.
 
     Each coordinate gets a Normal with the median of the example's prior on
@@ -124,7 +125,7 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
 
     Returns
     -------
-    Prior
+    MultivariateNormalPrior
         A prior with a diagonal covariance.
     """
     marginals = {
@@ -152,7 +153,7 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
     if log_scale is not None:
         ordered = [log_scale, *ordered]
     loc, scale = np.asarray(ordered, dtype=np.float32).T
-    return Prior(loc=loc, scale_tril=np.diag(scale))
+    return MultivariateNormalPrior(loc=loc, scale_tril=np.diag(scale))
 
 
 def _coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
@@ -270,7 +271,7 @@ def panel_model(
     covariates: Float[Array, " inputs duration series"],
     data: Float[Array, " t_obs series"] | None = None,
     *,
-    prior: Prior,
+    prior: MultivariateNormalPrior,
     scale: Float[Array | np.ndarray, " series"] | None = None,
 ) -> None:
     """Sample the panel model over one window.
@@ -331,7 +332,7 @@ def simulate(
     rng_key: PRNGKeyArray,
     covariates: Float[ArrayLike, " inputs duration series"],
     *,
-    prior: Prior | None = None,
+    prior: MultivariateNormalPrior | None = None,
     u: Float[ArrayLike, " draws series dim"] | None = None,
     num_draws: int = 1,
 ) -> dict[str, Float[Array, " draws ..."]]:
@@ -376,7 +377,9 @@ def simulate(
     else:
         given = jnp.asarray(u)
         dim = given.shape[-1]
-        unused = Prior(loc=np.zeros(dim, np.float32), scale_tril=np.eye(dim, dtype=np.float32))
+        unused = MultivariateNormalPrior(
+            loc=np.zeros(dim, np.float32), scale_tril=np.eye(dim, dtype=np.float32)
+        )
         model = partial(panel_model, prior=unused)
         predictive = Predictive(model, posterior_samples={Site.U: given}, parallel=True)
     draws = predictive(rng_key, jnp.asarray(covariates))

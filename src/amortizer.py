@@ -34,14 +34,14 @@ from jaxtyping import Bool, Float, Int, PRNGKeyArray, Shaped
 
 from src.model import end_of_window, simulate
 from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
-from src.types import Prior, Windows
+from src.types import MultivariateNormalPrior, Windows
 
 
 def simulate_windows(
     rng_key: PRNGKeyArray,
     inputs: Float[np.ndarray, " inputs duration series"],
     *,
-    prior: Prior,
+    prior: MultivariateNormalPrior,
     k: int,
 ) -> Windows:
     """Draw one series per column of ``inputs`` from the prior.
@@ -118,7 +118,7 @@ def network_inputs(
 def simulate_training_set(
     rng_key: PRNGKeyArray,
     inputs: Float[np.ndarray, " inputs time series"],
-    priors: Mapping[int, Prior],
+    priors: Mapping[int, MultivariateNormalPrior],
     *,
     num_per_k: int,
 ) -> dict[str, Shaped[np.ndarray, " n ..."]]:

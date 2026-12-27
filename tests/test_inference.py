@@ -9,7 +9,7 @@ from jax import random
 from src.inference import fit_panel, pooled_parameters, population_draws, population_prior
 from src.model import base_prior, panel_model, simulate
 from src.names import COORDINATES, DYNAMICS, INPUTS
-from src.types import Prior
+from src.types import MultivariateNormalPrior
 
 NUM_DRAWS, NUM_DAYS, NUM_SERIES = 40, 12, 30
 
@@ -146,14 +146,14 @@ def _weekday_inputs(duration: int, num_series: int) -> np.ndarray:
     return inputs
 
 
-def _quiet_series_prior() -> Prior:
+def _quiet_series_prior() -> MultivariateNormalPrior:
     """A prior of series whose levels differ and whose sales carry little noise."""
     prior = base_prior(log_scale=(2.0, 0.5))
     loc, scale = prior.loc.copy(), np.diag(prior.scale_tril) * 0.3
     loc[1 + COORDINATES.index("log_sigma")] = np.log(0.05)
     loc[1 + COORDINATES.index("log_noise_loading")] = np.log(0.01)
     scale[1 + COORDINATES.index("level")] = 0.4
-    return Prior(loc=loc, scale_tril=np.diag(scale))
+    return MultivariateNormalPrior(loc=loc, scale_tril=np.diag(scale))
 
 
 def test_fit_panel_recovers_the_level_of_each_simulated_series() -> None:
