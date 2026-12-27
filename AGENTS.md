@@ -45,6 +45,7 @@ The package is glue around libraries. Before you write a function, check that no
 `uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Three files stand apart. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
 
 - A test checks behavior a user of the function could get wrong or rely on: a value on rows you can check by hand, a boundary, an invariant, an error. Do not test that a function forwards its arguments, that an output is non-empty, or the text of the source.
+- Before you add a test, break the code it protects and run the suite. The new test must fail, and if an existing test fails too, you do not need the new one. Do not test what a library does or repeat a declaration (the range of a schema column), and add a parameter case only for a new path or a boundary.
 - Tests run on small generated panels. They download nothing. A test that needs model weights is marked `network` and runs only with `uv run pytest --network`.
 - Test files carry no explanatory comments: the name of the test and, when needed, its docstring say what it checks.
 

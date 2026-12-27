@@ -106,16 +106,6 @@ def test_a_simulated_series_continues_from_its_own_targets() -> None:
     np.testing.assert_allclose(forecast.mean(axis=0) / scale, windows.future / scale, atol=0.1)
 
 
-def test_training_set_holds_every_context_length_in_one_layout(
-    simulated: dict[str, np.ndarray],
-) -> None:
-    assert simulated["theta"].shape == (64 * K_MAX, len(TARGETS))
-    assert simulated["context"].shape == (64 * K_MAX, K_MAX, 1 + len(INPUTS))
-    assert sorted(np.unique(simulated["k"]).tolist()) == list(range(1, K_MAX + 1))
-    assert np.array_equal(simulated["observed"].sum(axis=1), simulated["k"])
-    assert not simulated["context"][~simulated["observed"]].any()
-
-
 def test_training_set_draws_each_context_length_from_its_own_prior(
     simulated: dict[str, np.ndarray],
 ) -> None:

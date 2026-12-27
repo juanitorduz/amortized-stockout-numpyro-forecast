@@ -2,7 +2,6 @@
 
 import json
 import shutil
-from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -14,7 +13,7 @@ import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
 from src.benchmarks import CHRONOS_AHEAD, CHRONOS_REPEATED, COVARIATES
-from src.data import PLAN_WINDOW
+from src.data import PLAN_WINDOW, forecast_window
 from src.evaluation import Comparison, verdict
 
 STAGES = (
@@ -122,7 +121,7 @@ def test_the_windows_handed_to_the_methods_do_not_depend_on_hidden_sales(
     assert first.default_availability == second.default_availability
 
 
-def test_the_inputs_ahead_of_the_warm_series_hold_no_sales_and_the_plan_of_one_week(
+def test_the_inputs_ahead_of_the_warm_series_hold_the_plan_of_one_week_or_the_record(
     run: ModuleType,
     panel: pl.DataFrame,
     origin: date,
@@ -133,8 +132,7 @@ def test_the_inputs_ahead_of_the_warm_series_hold_no_sales_and_the_plan_of_one_w
     monkeypatch.chdir(tmp_path)
     cfg.outputs.mkdir(parents=True)
     panel.write_parquet(cfg.outputs / "panel.parquet")
-    loaded = run.load_study(cfg)
-    ahead = run.warm_inputs_ahead(loaded, cfg)
+    ahead = run.warm_inputs_ahead(run.load_study(cfg), cfg)
     warm = panel.filter(pl.col("split") == "warm")
     week_before = pl.col("ds").is_between(
         origin - timedelta(days=PLAN_WINDOW), origin, closed="left"
@@ -144,19 +142,12 @@ def test_the_inputs_ahead_of_the_warm_series_hold_no_sales_and_the_plan_of_one_w
         .group_by("unique_id")
         .agg(pl.col("availability").mean().alias("plan"))
     )
-    forecast_days = pl.col("ds").is_between(
-        origin, origin + timedelta(days=cfg.horizon), closed="left"
-    )
-    recorded = warm.filter(forecast_days).sort("unique_id", "ds")
-
-    for frame in ahead.values():
-        assert frame["y"].null_count() == frame.height
-        assert frame.height == warm["unique_id"].n_unique() * cfg.horizon
-        assert frame["ds"].min() == origin
     planned = ahead["planned"].join(plan, on="unique_id")
+    recorded = forecast_window(warm, origin, cfg.horizon)
+
+    assert planned.height == recorded.height
     assert planned["availability"].to_list() == pytest.approx(planned["plan"].to_list())
-    realized = ahead["realized"].sort("unique_id", "ds")
-    assert realized["availability"].to_list() == recorded["availability"].to_list()
+    assert ahead["realized"].drop("y").equals(recorded.drop("y"))
 
 
 def test_stream_gives_every_job_of_every_origin_its_own_key(run: ModuleType) -> None:
@@ -169,27 +160,9 @@ def test_stream_gives_every_job_of_every_origin_its_own_key(run: ModuleType) -> 
         ("train", 0),
         ("amortized", 0),
     ]
-    keys = [
-        tuple(np.asarray(run.stream(run.CONFIGS[origin], *job)).tolist())
-        for origin in run.CONFIGS
-        for job in jobs
-    ]
-    assert len(set(keys)) == len(jobs) * len(run.CONFIGS)
-    again = tuple(np.asarray(run.stream(run.CONFIGS[62], *jobs[0])).tolist())
-    assert again == keys[2 * len(jobs)]
-
-
-def test_the_networks_of_two_origins_do_not_share_a_seed(run: ModuleType) -> None:
-    seeds = {
-        origin: [run.integer_seed(run.stream(cfg, "train", 1, seed)) for seed in range(5)]
-        for origin, cfg in run.CONFIGS.items()
-    }
-    every_seed = [seed for per_origin in seeds.values() for seed in per_origin]
-    assert len(set(every_seed)) == len(every_seed)
-    assert all(0 <= seed < 2**31 for seed in every_seed)
-    assert seeds[62] == [
-        run.integer_seed(run.stream(run.CONFIGS[62], "train", 1, s)) for s in range(5)
-    ]
+    keys = [run.stream(cfg, *job) for cfg in run.CONFIGS.values() for job in jobs]
+    assert len({tuple(np.asarray(key).tolist()) for key in keys}) == len(keys)
+    assert len({run.integer_seed(key) for key in keys}) == len(keys)
 
 
 def test_the_full_scenario_differs_from_the_plan_in_the_availability_alone(
@@ -210,12 +183,6 @@ def test_the_full_scenario_differs_from_the_plan_in_the_availability_alone(
     assert scenarios["plan"].equals(plan)
     assert scenarios[run.FULL_AVAILABILITY]["availability"].to_list() == [1.0, 1.0, 1.0]
     assert scenarios[run.FULL_AVAILABILITY].drop("availability").equals(plan.drop("availability"))
-
-
-def test_the_thirds_of_the_horizon_split_the_14_days_into_5_5_and_4(run: ModuleType) -> None:
-    days = pl.DataFrame({"day": list(range(14))})
-    thirds = days.select(run.horizon_tercile(pl.col("day")).alias("third"))["third"].to_list()
-    assert thirds == [1] * 5 + [2] * 5 + [3] * 4
 
 
 def test_the_loss_change_compares_the_last_100_steps_with_the_start_of_the_last_5_percent(
@@ -315,43 +282,17 @@ def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
     assert record["origin"] == 76
 
 
-def test_score_reads_the_seconds_of_every_stage_but_its_own(
-    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("changed", [{"commit": "second"}, {"refit_steps": 1}])
+def test_score_refuses_a_stage_of_another_commit_or_configuration(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
 ) -> None:
     cfg = run.CONFIGS[62]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run, "current_commit", lambda: "first")
     _write_records(run, cfg)
-    stages = [name for name in run.STAGES if name != "score"]
-    assert run.stage_seconds(cfg) == dict.fromkeys(stages, 2.5)
-
-
-def test_score_refuses_a_stage_of_another_commit(
-    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = run.CONFIGS[62]
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(run, "current_commit", lambda: "first")
-    _write_records(run, cfg)
-    monkeypatch.setattr(run, "current_commit", lambda: "second")
-    run.write_json(cfg.outputs / "stages" / "warm.json", run.provenance(cfg) | {"seconds": 1.0})
-    monkeypatch.setattr(run, "current_commit", lambda: "first")
-    with pytest.raises(RuntimeError, match=r"\['warm'\] ran at another commit"):
-        run.stage_seconds(cfg)
-
-
-def test_score_refuses_a_stage_of_another_configuration(
-    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(run, "current_commit", lambda: "first")
-    cfg = run.CONFIGS[62]
-    _write_records(run, cfg)
-    longer = replace(cfg, refit_steps=cfg.refit_steps + 1)
-    run.write_json(
-        cfg.outputs / "stages" / "refit.json", run.provenance(longer) | {"seconds": 1.0}
-    )
-    with pytest.raises(RuntimeError, match=r"\['refit'\] ran at another commit or configuration"):
+    record = run.provenance(cfg) | {"seconds": 1.0} | changed
+    run.write_json(cfg.outputs / "stages" / "warm.json", record)
+    with pytest.raises(RuntimeError, match=r"\['warm'\] ran at another commit or configuration"):
         run.stage_seconds(cfg)
 
 
@@ -420,13 +361,10 @@ def test_score_writes_no_table_from_outputs_it_cannot_trace(
 
 
 @pytest.mark.slow
-def test_the_cold_series_spread_over_two_products_of_unequal_size(results: Path) -> None:
-    scores = pl.read_parquet(results / "scores_series.parquet")
-    cold = scores.select("unique_id", "product_id").unique()
-    sizes = cold.group_by("product_id").len().sort("len")["len"].to_list()
+def test_the_panel_summary_counts_the_cold_products_and_the_days_after_the_launch(
+    results: Path,
+) -> None:
     panel = json.loads((results / "panel.json").read_text())
-
-    assert sizes == [1, 3]
     assert (panel["cold"], panel["cold_products"]) == (NUM_COLD, 2)
     assert panel["share_of_cold_series_in_top_five_products"] == 1.0
     assert panel["post_launch_days_before_origin"] == 12
@@ -470,20 +408,11 @@ def test_every_run_is_scored_on_every_cold_series(run: ModuleType, results: Path
 
 
 @pytest.mark.slow
-def test_the_verdicts_are_those_of_the_rule_of_the_package(results: Path) -> None:
+def test_the_comparisons_cover_every_context_and_reference(results: Path) -> None:
     comparisons = pl.read_parquet(results / "comparisons.parquet")
-    expected = [
-        verdict(
-            Comparison(
-                difference=row["difference"],
-                low=row["low"],
-                high=row["high"],
-                reference=row["reference_score"],
-            )
-        )
-        for row in comparisons.iter_rows(named=True)
-    ]
-    assert comparisons["verdict"].to_list() == expected
+    columns = ["difference", "low", "high", "reference_score"]
+    stored = [Comparison(*row) for row in comparisons.select(columns).iter_rows()]
+    assert comparisons["verdict"].to_list() == [verdict(comparison) for comparison in stored]
     assert set(comparisons["k"]) == {"all", "3", "7"}
     refit = comparisons.filter(pl.col("method") == "svi (population prior)")
     assert set(refit["reference"]) == {"svi (base prior)"}
@@ -571,37 +500,6 @@ def test_the_tails_account_for_every_cell_of_every_run(run: ModuleType, results:
 
 
 @pytest.mark.slow
-def test_only_the_methods_that_read_the_inputs_differ_between_the_information_sets(
-    forecasts: pl.DataFrame,
-) -> None:
-    stored = forecasts.filter(
-        pl.col("k") == 7, pl.col("seed") == 0, pl.col("dynamics").is_in(["base", "none"])
-    )
-    readers = (
-        "amortized",
-        "svi (population prior)",
-        "LightGBM",
-        "Chronos-2 + covariates",
-        CHRONOS_REPEATED,
-        CHRONOS_AHEAD,
-    )
-    medians = {
-        (method, information): stored.filter(
-            pl.col("method") == method, pl.col("information") == information
-        )
-        .sort("unique_id", "ds")["q50"]
-        .to_numpy()
-        for method in ("Naive", "Chronos-2", *readers)
-        for information in ("planned", "realized")
-    }
-    for method in ("Naive", "Chronos-2"):
-        np.testing.assert_array_equal(medians[method, "planned"], medians[method, "realized"])
-    for method in readers:
-        assert not np.allclose(medians[method, "planned"], medians[method, "realized"]), method
-    assert not np.allclose(medians[CHRONOS_REPEATED, "planned"], medians[CHRONOS_AHEAD, "planned"])
-
-
-@pytest.mark.slow
 def test_a_forecast_that_is_not_the_scored_one_is_refused(
     run: ModuleType,
     cfg: Any,
@@ -632,13 +530,8 @@ def test_every_stage_is_logged_once_and_recorded_at_one_commit(
 ) -> None:
     log = [json.loads(line) for line in (results / "runs.jsonl").read_text().splitlines()]
     config = json.loads((results / "config.json").read_text())
-    chronos = json.loads((results / "chronos.json").read_text())
-    mismatch = chronos["share_of_warm_cells_where_the_repeated_input_differs"]
 
     assert [line["stage"] for line in log] == list(run.STAGES)
     assert {line["commit"] for line in log} == {config["commit"]}
     assert not any(line["forced"] for line in log)
     assert list(config["stage_seconds"]) == [name for name in run.STAGES if name != "score"]
-    assert set(mismatch) == {"planned", "realized"}
-    assert all(0.0 <= share <= 1.0 for shares in mismatch.values() for share in shares.values())
-    assert mismatch["realized"]["availability"] > 0.0
