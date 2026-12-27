@@ -38,14 +38,14 @@ can start on any weekday.
 """
 
 from functools import partial
-from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
-from jaxtyping import Float
+from jax.typing import ArrayLike
+from jaxtyping import Array, Float, PRNGKeyArray
 from numpyro.distributions import constraints
 from numpyro.distributions.transforms import ZeroSumTransform, biject_to
 from numpyro.infer import Predictive
@@ -65,76 +65,31 @@ from src.names import (
     Plate,
     Site,
 )
-
-Array = jax.Array
+from src.types import Link, Match, Prior, SeriesParameters
 
 BASAL_NOISE = 0.02
 """Constant part of the noise scale on the scaled axis (see the example for why)."""
 
-_POSITIVE = biject_to(constraints.positive)
-_UNIT_INTERVAL = biject_to(constraints.unit_interval)
-_ZERO_SUM = ZeroSumTransform(transform_ndims=1)
-_NORMAL_95 = stats.norm.ppf(0.95)
+POSITIVE = biject_to(constraints.positive)
+"""The map from the real line to the positive numbers."""
 
+UNIT_INTERVAL = biject_to(constraints.unit_interval)
+"""The map from the real line to the unit interval."""
 
-class Prior(NamedTuple):
-    """A multivariate Normal prior of ``u`` in unconstrained space.
+ZERO_SUM = ZeroSumTransform(transform_ndims=1)
+"""The map from the weekly coordinates to a weekly profile that sums to zero."""
 
-    Attributes
-    ----------
-    loc
-        The mean, in the order of `COORDINATES` (preceded by
-        `Coordinate.LOG_SCALE` when the scale is unknown).
-    scale_tril
-        The lower Cholesky factor of the covariance.
-    """
+NORMAL_95 = stats.norm.ppf(0.95)
+"""The 95% quantile of a standard Normal."""
 
-    loc: Float[np.ndarray, " dim"]
-    scale_tril: Float[np.ndarray, " dim dim"]
-
-
-class SeriesParameters(NamedTuple):
-    """The named parameters of a batch of series, each of shape ``(series,)`` unless noted.
-
-    Attributes
-    ----------
-    scale
-        Sale units per scaled unit.
-    level, slope
-        The state of the day before the window.
-    drift_scale, slope_damping, slope_scale
-        The dynamics of the level.
-    availability_curvature, floor
-        The availability factor.
-    sigma, noise_loading
-        The noise scale.
-    weekly
-        The weekly profile, Monday first, shape ``(series, 7)``; it sums to zero.
-    effects
-        The regression coefficients in `src.names.FEATURES` order, shape ``(series, 4)``.
-    """
-
-    scale: Float[Array, " series"]
-    level: Float[Array, " series"]
-    slope: Float[Array, " series"]
-    drift_scale: Float[Array, " series"]
-    slope_damping: Float[Array, " series"]
-    slope_scale: Float[Array, " series"]
-    availability_curvature: Float[Array, " series"]
-    floor: Float[Array, " series"]
-    sigma: Float[Array, " series"]
-    noise_loading: Float[Array, " series"]
-    weekly: Float[Array, " series 7"]
-    effects: Float[Array, " series features"]
-
-
-_LINKS = {"identity": np.asarray, "log": np.log, "logit": special.logit}
+LINKS = {"identity": np.asarray, "log": np.log, "logit": special.logit}
+"""The function of each `Link`."""
 
 
 def _unconstrained_normal(
     prior: stats.distributions.rv_frozen,
-    link: Literal["identity", "log", "logit"],
-    match: Literal["interval", "upper"] = "interval",
+    link: Link,
+    match: Match = "interval",
 ) -> tuple[float, float]:
     """Mean and scale of a Normal that stands in for ``prior`` after the ``link``.
 
@@ -142,9 +97,9 @@ def _unconstrained_normal(
     the coordinate. With ``match="interval"`` it has the width of its central
     90% interval; with ``match="upper"`` it has its 95% quantile.
     """
-    low, median, high = _LINKS[link](prior.ppf([0.05, 0.5, 0.95]))
+    low, median, high = LINKS[link](prior.ppf([0.05, 0.5, 0.95]))
     width = (high - low) / 2 if match == "interval" else high - median
-    return float(median), float(width / _NORMAL_95)
+    return float(median), float(width / NORMAL_95)
 
 
 def base_prior(log_scale: tuple[float, float] | None = None) -> Prior:
@@ -231,14 +186,14 @@ def unpack(
         scale=jnp.asarray(scale),
         level=_coordinate(u, Coordinate.LEVEL),
         slope=_coordinate(u, Coordinate.SLOPE),
-        drift_scale=_POSITIVE(_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
-        slope_damping=_UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
-        slope_scale=_POSITIVE(_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
-        availability_curvature=_POSITIVE(_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)),
-        floor=_UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_FLOOR)),
-        sigma=_POSITIVE(_coordinate(u, Coordinate.LOG_SIGMA)),
-        noise_loading=_POSITIVE(_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
-        weekly=jnp.asarray(_ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
+        drift_scale=POSITIVE(_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
+        slope_damping=UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
+        slope_scale=POSITIVE(_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
+        availability_curvature=POSITIVE(_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)),
+        floor=UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_FLOOR)),
+        sigma=POSITIVE(_coordinate(u, Coordinate.LOG_SIGMA)),
+        noise_loading=POSITIVE(_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
+        weekly=jnp.asarray(ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
         effects=u[..., effects : effects + len(FEATURES)],
     )
 
@@ -373,13 +328,13 @@ def panel_model(
 
 
 def simulate(
-    rng_key: Array,
-    covariates: Float[Array | np.ndarray, " inputs duration series"],
+    rng_key: PRNGKeyArray,
+    covariates: Float[ArrayLike, " inputs duration series"],
     *,
     prior: Prior | None = None,
-    u: Float[Array | np.ndarray, " draws series dim"] | None = None,
+    u: Float[ArrayLike, " draws series dim"] | None = None,
     num_draws: int = 1,
-) -> dict[str, Array]:
+) -> dict[str, Float[Array, " draws ..."]]:
     """Draw windows of sales from the model with NumPyro's ``Predictive``.
 
     With ``prior``, ``u`` is drawn from it: this is a prior predictive draw.

@@ -14,4 +14,14 @@ with install_import_hook("src", "src.typecheck.typechecker"):
 
     # isort: split
     # A module is only type-checked at runtime if it is imported inside this block.
-    from src import amortizer, benchmarks, data, evaluation, inference, model, names  # noqa: F401
+    from src import (  # noqa: F401
+        amortizer,
+        benchmarks,
+        data,
+        evaluation,
+        inference,
+        model,
+        names,
+        schemas,
+        types,
+    )

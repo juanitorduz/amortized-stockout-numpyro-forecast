@@ -15,8 +15,9 @@ from src.amortizer import (
     simulate_windows,
     train,
 )
-from src.model import Prior, base_prior
+from src.model import base_prior
 from src.names import INPUTS, TARGETS
+from src.types import Prior
 
 K_MAX = 6
 

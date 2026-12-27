@@ -25,44 +25,24 @@ The pieces:
 """
 
 from collections.abc import Mapping
-from typing import NamedTuple
 
 import bayesflow as bf
-import jax
 import keras
 import numpy as np
 from jax import random
-from jaxtyping import Bool, Float
+from jaxtyping import Bool, Float, Int, PRNGKeyArray, Shaped
 
-from src.model import Prior, end_of_window, simulate
+from src.model import end_of_window, simulate
 from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
-
-Array = jax.Array
-
-
-class Windows(NamedTuple):
-    """Simulated series: parameters, the context window and the days after it.
-
-    Attributes
-    ----------
-    theta
-        The targets in `TARGETS` order, shape ``(series, dim)``: the log scale,
-        the state on the last context day and the static coordinates.
-    sales
-        The simulated sales of the context window, shape ``(k, series)``.
-    future
-        The simulated sales of the days after the context, shape
-        ``(horizon, series)``; ``horizon`` is zero when the inputs end with
-        the context.
-    """
-
-    theta: Float[np.ndarray, " series dim"]
-    sales: Float[np.ndarray, " k series"]
-    future: Float[np.ndarray, " horizon series"]
+from src.types import Prior, Windows
 
 
 def simulate_windows(
-    rng_key: Array, inputs: Float[np.ndarray, " inputs duration series"], *, prior: Prior, k: int
+    rng_key: PRNGKeyArray,
+    inputs: Float[np.ndarray, " inputs duration series"],
+    *,
+    prior: Prior,
+    k: int,
 ) -> Windows:
     """Draw one series per column of ``inputs`` from the prior.
 
@@ -136,12 +116,12 @@ def network_inputs(
 
 
 def simulate_training_set(
-    rng_key: Array,
+    rng_key: PRNGKeyArray,
     inputs: Float[np.ndarray, " inputs time series"],
     priors: Mapping[int, Prior],
     *,
     num_per_k: int,
-) -> dict[str, np.ndarray]:
+) -> dict[str, Shaped[np.ndarray, " n ..."]]:
     """Simulate windows of every context length and lay them out for training.
 
     For each ``k`` of ``priors``, ``num_per_k`` series are drawn under the
@@ -167,10 +147,10 @@ def simulate_training_set(
         ``k``. BayesFlow shuffles the set at every epoch.
     """
     k_max = max(priors)
-    theta: list[np.ndarray] = []
-    context: list[np.ndarray] = []
-    observed: list[np.ndarray] = []
-    lengths: list[np.ndarray] = []
+    theta: list[Float[np.ndarray, " num_per_k dim"]] = []
+    context: list[Float[np.ndarray, " num_per_k k_max channels"]] = []
+    observed: list[Bool[np.ndarray, " num_per_k k_max"]] = []
+    lengths: list[Int[np.ndarray, " num_per_k"]] = []
     keys = random.split(rng_key, len(priors))
     for key, (k, prior) in zip(keys, sorted(priors.items()), strict=True):
         key_series, key_simulate = random.split(key)
@@ -256,8 +236,8 @@ def build_workflow(
 
 def train(
     workflow: bf.BasicWorkflow,
-    training: Mapping[str, np.ndarray],
-    validation: Mapping[str, np.ndarray],
+    training: Mapping[str, Shaped[np.ndarray, " n_training ..."]],
+    validation: Mapping[str, Shaped[np.ndarray, " n_validation ..."]],
     *,
     epochs: int,
     batch_size: int = 256,
@@ -327,7 +307,7 @@ def sample_posterior(
 
 
 def forecast_from_draws(
-    rng_key: Array,
+    rng_key: PRNGKeyArray,
     theta: Float[np.ndarray, " series draws dim"],
     inputs: Float[np.ndarray, " inputs horizon series"],
 ) -> Float[np.ndarray, " draws horizon series"]:

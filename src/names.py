@@ -6,16 +6,18 @@ keeps the member itself as the site name in the trace. ``ty`` reports a typo
 such as ``Column.DSS`` as ``unresolved-attribute``. The ordered tuples built
 from the names follow the classes.
 
-The values never change: the tables in ``results/`` store them, and
-``scripts/run.py`` and the notebook read them there. Package code imports these
-constants instead of spelling the literals. The tests keep the literals on
-purpose: they pin the values. This module imports nothing from the package, so
-every module can import it without a cycle.
+The values never change: ``scripts/run.py`` writes them to the tables in
+``results/``, and the notebook and ``check_numbers.py`` read them there.
+Package code imports these constants instead of spelling the literals. The
+tests spell the stored values on purpose, to pin them. This module imports
+nothing from the package, so every module can import it without a cycle.
 
 What stays a literal: an option of a ``Literal`` hint (``"planned"``,
-``"fitted"``, ``"not worse"``), a column that lives inside one function and a
-name another library owns. A numeric setting stays in the module that uses it,
-except `DAYS_PER_WEEK` and `QUANTILES`, from which names are built.
+``"fitted"``, ``"not worse"``), a helper column of one module and a name
+another library owns. The fields of the pandera models in `src.schemas` spell
+the columns too, so a new column goes in both files. A numeric setting stays in
+the module that uses it, except `DAYS_PER_WEEK` and `QUANTILES`, from which
+names are built.
 """
 
 from typing import Final
@@ -197,7 +199,9 @@ class Site:
         The unconstrained parameters of each series.
     CENTERED_DRIFT
         The centering of the drift.
-    DRIFT, SLOPE, LEVEL
+    DRIFT
+        The daily noise of the level.
+    SLOPE, LEVEL
         The paths of the state.
     OBS
         The sales. ``numpyro_forecast.predict`` registers this site, as its

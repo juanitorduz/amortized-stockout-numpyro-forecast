@@ -13,8 +13,9 @@ import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
 from src.data import PLAN_WINDOW, forecast_window
-from src.evaluation import Comparison, verdict
+from src.evaluation import verdict
 from src.names import COVARIATES, Method
+from src.types import Comparison
 
 STAGES = (
     "warm",

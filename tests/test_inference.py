@@ -7,8 +7,9 @@ import pytest
 from jax import random
 
 from src.inference import fit_panel, pooled_parameters, population_draws, population_prior
-from src.model import Prior, base_prior, panel_model, simulate
+from src.model import base_prior, panel_model, simulate
 from src.names import COORDINATES, DYNAMICS, INPUTS
+from src.types import Prior
 
 NUM_DRAWS, NUM_DAYS, NUM_SERIES = 40, 12, 30
 

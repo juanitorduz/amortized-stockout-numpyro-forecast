@@ -6,8 +6,8 @@ of ``numpyro_forecast``: the sales-weighted availability, the cleaned discount
 depth, the launch indicator and the top series by sales. Three things are added
 for the cold-start study:
 
-- [pandera](https://pandera.readthedocs.io) schemas for the raw file, the panel
-  and the quantile forecasts that every method returns;
+- [pandera](https://pandera.readthedocs.io) models of the raw file, the panel
+  and the quantile forecasts that every method returns (`src.schemas`);
 - a split of the series into a **warm** set (the population prior is learned
   from it) and a **cold** set (the series that play the new listings);
 - the windows of a cold-start forecast: the **context** (the last ``k`` days
@@ -21,18 +21,14 @@ the model inputs as ``(input, time, series)``.
 """
 
 from datetime import date, timedelta
-from itertools import pairwise
-from typing import Literal, NamedTuple
 
 import numpy as np
-import pandera.polars as pa
 import polars as pl
 from huggingface_hub import hf_hub_download
 from jaxtyping import Float
 
 from src.names import (
     INPUTS,
-    QUANTILE_COLUMNS,
     WEEKDAYS,
     Column,
     DataLocation,
@@ -40,6 +36,8 @@ from src.names import (
     RawColumn,
     Split,
 )
+from src.schemas import PanelSchema, RawSchema
+from src.types import Information, PanelArrays
 
 PLAN_WINDOW = 7
 """Number of most recent days whose mean availability is the planned availability."""
@@ -50,94 +48,6 @@ HOURS_PER_DAY = 24
 LAUNCH_DATE = date(2024, 4, 27)
 """First day of the panel-wide launch step (see the fresh retail stockout example)."""
 
-Information = Literal["planned", "realized"]
-"""What a method knows about the availability of the forecast days.
-
-``"realized"`` is the recorded availability. ``"planned"`` replaces it by the
-mean availability of the series over the last `PLAN_WINDOW` days of its context
-window (`inputs_ahead()`).
-"""
-
-RAW_SCHEMA = pa.DataFrameSchema(
-    {
-        Column.STORE_ID: pa.Column(pl.Int64),
-        Column.PRODUCT_ID: pa.Column(pl.Int64),
-        RawColumn.DT: pa.Column(pl.String),
-        RawColumn.SALE_AMOUNT: pa.Column(pl.Float64),
-        RawColumn.HOURS_SALE: pa.Column(pl.List(pl.Float64)),
-        RawColumn.HOURS_STOCK_STATUS: pa.Column(pl.List(pl.Int64)),
-        RawColumn.DISCOUNT: pa.Column(pl.Float64),
-        Input.HOLIDAY_FLAG: pa.Column(pl.Int32),
-        Input.ACTIVITY_FLAG: pa.Column(pl.Int32),
-    }
-)
-"""The columns of the FreshRetailNet-50K training split that the study reads."""
-
-PANEL_SCHEMA = pa.DataFrameSchema(
-    {
-        Column.UNIQUE_ID: pa.Column(pl.String),
-        Column.DS: pa.Column(pl.Date),
-        Column.STORE_ID: pa.Column(pl.Int64),
-        Column.PRODUCT_ID: pa.Column(pl.Int64),
-        Column.SPLIT: pa.Column(pl.String, pa.Check.isin([Split.WARM, Split.COLD])),
-        Column.Y: pa.Column(pl.Float64, pa.Check.ge(0.0), nullable=True),
-        Input.AVAILABILITY: pa.Column(pl.Float64, pa.Check.in_range(0.0, 1.0)),
-        Input.DISCOUNT_MAGNITUDE: pa.Column(pl.Float64, pa.Check.in_range(0.0, 1.0)),
-        Input.ACTIVITY_FLAG: pa.Column(pl.Float64, pa.Check.isin([0.0, 1.0])),
-        Input.HOLIDAY_FLAG: pa.Column(pl.Float64, pa.Check.isin([0.0, 1.0])),
-        Input.POST_LAUNCH: pa.Column(pl.Float64, pa.Check.isin([0.0, 1.0])),
-    },
-    strict=True,
-    unique=[Column.UNIQUE_ID, Column.DS],
-)
-"""A panel or one of its windows: one row per series and day.
-
-``y`` is null only where a window hides the sales (the forecast days handed to
-a method).
-"""
-
-FORECAST_SCHEMA = pa.DataFrameSchema(
-    {
-        Column.UNIQUE_ID: pa.Column(pl.String),
-        Column.DS: pa.Column(pl.Date),
-        Column.METHOD: pa.Column(pl.String),
-        **{name: pa.Column(pl.Float64, pa.Check.ge(0.0)) for name in QUANTILE_COLUMNS},
-    },
-    checks=pa.Check(
-        lambda data: data.lazyframe.select(
-            pl.all_horizontal(
-                pl.col(low) <= pl.col(high) for low, high in pairwise(QUANTILE_COLUMNS)
-            )
-        ),
-        error="quantile forecasts must not cross",
-    ),
-    strict=True,
-    unique=[Column.METHOD, Column.UNIQUE_ID, Column.DS],
-)
-"""The quantile forecast every method returns: one row per method, series and day."""
-
-
-class PanelArrays(NamedTuple):
-    """Dense arrays of a panel, series in ``unique_id`` order and days in ``ds`` order.
-
-    Attributes
-    ----------
-    sales
-        Daily sales in sale units, shape ``(time, series)``. NaN where the
-        panel hides them.
-    inputs
-        The model inputs in `INPUTS` order, shape ``(input, time, series)``.
-    unique_id
-        The series labels, length ``series``.
-    ds
-        The dates, length ``time``.
-    """
-
-    sales: Float[np.ndarray, " time series"]
-    inputs: Float[np.ndarray, " input time series"]
-    unique_id: list[str]
-    ds: list[date]
-
 
 def load_raw() -> pl.LazyFrame:
     """Download the training split (cached by ``huggingface_hub``) and scan it lazily.
@@ -145,7 +55,7 @@ def load_raw() -> pl.LazyFrame:
     Returns
     -------
     polars.LazyFrame
-        The raw frame, with its column names and dtypes checked against `RAW_SCHEMA`.
+        The raw frame, with its column names and dtypes checked against `RawSchema`.
     """
     path = hf_hub_download(
         repo_id=DataLocation.REPO_ID,
@@ -153,7 +63,7 @@ def load_raw() -> pl.LazyFrame:
         repo_type="dataset",
         revision=DataLocation.REVISION,
     )
-    return RAW_SCHEMA.validate(pl.scan_parquet(path))
+    return RawSchema.validate(pl.scan_parquet(path))
 
 
 def hourly_sales_weights(raw: pl.LazyFrame) -> Float[np.ndarray, " hours"]:
@@ -243,7 +153,7 @@ def build_panel(
     Returns
     -------
     polars.DataFrame
-        The panel over every date of ``raw``, in the `PANEL_SCHEMA` layout,
+        The panel over every date of ``raw``, in the `PanelSchema` layout,
         sorted by ``unique_id`` and ``ds``.
 
     Raises
@@ -290,7 +200,7 @@ def build_panel(
     if panel.height != panel[Column.UNIQUE_ID].n_unique() * panel[Column.DS].n_unique():
         msg = "every series of the panel must have one row per date"
         raise ValueError(msg)
-    return PANEL_SCHEMA.validate(panel.select(list(PANEL_SCHEMA.columns)))
+    return PanelSchema.validate(panel.select(list(PanelSchema.to_schema().columns)))
 
 
 def context_window(panel: pl.DataFrame, origin: date, k: int) -> pl.DataFrame:
@@ -299,7 +209,7 @@ def context_window(panel: pl.DataFrame, origin: date, k: int) -> pl.DataFrame:
     Parameters
     ----------
     panel
-        Rows in the `PANEL_SCHEMA` layout.
+        Rows in the `PanelSchema` layout.
     origin
         The first forecast day.
     k
@@ -321,7 +231,7 @@ def forecast_window(panel: pl.DataFrame, origin: date, horizon: int) -> pl.DataF
     Parameters
     ----------
     panel
-        Rows in the `PANEL_SCHEMA` layout.
+        Rows in the `PanelSchema` layout.
     origin
         The first forecast day.
     horizon
@@ -389,7 +299,7 @@ def to_arrays(panel: pl.DataFrame) -> PanelArrays:
     Parameters
     ----------
     panel
-        Rows in the `PANEL_SCHEMA` layout with the same dates for every series.
+        Rows in the `PanelSchema` layout with the same dates for every series.
 
     Returns
     -------

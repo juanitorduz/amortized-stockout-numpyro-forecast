@@ -44,7 +44,7 @@ import keras
 import numpy as np
 import polars as pl
 from jax import random
-from jaxtyping import Array
+from jaxtyping import Float, PRNGKeyArray
 from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
 
@@ -70,9 +70,7 @@ from src.benchmarks import (
     statsforecast_quantiles,
 )
 from src.data import (
-    FORECAST_SCHEMA,
     PLAN_WINDOW,
-    PanelArrays,
     build_panel,
     context_window,
     forecast_window,
@@ -81,9 +79,11 @@ from src.data import (
     to_arrays,
 )
 from src.evaluation import paired_bootstrap, quantile_forecast, score_forecasts, verdict
-from src.inference import Dynamics, fit_panel, population_draws, population_prior
-from src.model import Prior, base_prior, end_of_window, panel_model, simulate, unpack
+from src.inference import fit_panel, population_draws, population_prior
+from src.model import base_prior, end_of_window, panel_model, simulate, unpack
 from src.names import COVARIATES, QUANTILE_COLUMNS, TARGETS, ChronosLocation
+from src.schemas import ForecastSchema
+from src.types import Dynamics, PanelArrays, Posterior, Prior
 
 INFORMATION = ("planned", "realized")
 """The two information sets about the availability of the forecast days."""
@@ -186,7 +186,7 @@ class Study(NamedTuple):
     origin: date
     warm: PanelArrays
     warm_ahead: PanelArrays
-    scale: np.ndarray
+    scale: Float[np.ndarray, " series"]
     default_availability: float
 
 
@@ -208,7 +208,7 @@ def load_study(cfg: Config) -> Study:
     )
 
 
-def stream(cfg: Config, stage: str, *job: int) -> Array:
+def stream(cfg: Config, stage: str, *job: int) -> PRNGKeyArray:
     """Return the random key of one job of a stage.
 
     Parameters
@@ -223,7 +223,7 @@ def stream(cfg: Config, stage: str, *job: int) -> Array:
 
     Returns
     -------
-    Array
+    PRNGKeyArray
         A key that no other job of the study uses.
     """
     return reduce(
@@ -233,7 +233,7 @@ def stream(cfg: Config, stage: str, *job: int) -> Array:
     )
 
 
-def integer_seed(key: Array) -> int:
+def integer_seed(key: PRNGKeyArray) -> int:
     """Draw from a random key the integer seed that Keras and BayesFlow take."""
     return int(random.randint(key, (), 0, 2**31 - 1))
 
@@ -336,7 +336,7 @@ def stage_seconds(cfg: Config) -> dict[str, float]:
     return {name: record["seconds"] for name, record in records.items()}
 
 
-def loss_change(losses: np.ndarray) -> float:
+def loss_change(losses: Float[np.ndarray, " steps"]) -> float:
     """Relative change of the SVI loss over the last 5% of the steps (means of 100 steps)."""
     return float(losses[-100:].mean() / losses[-(losses.size // 20) :][:100].mean() - 1.0)
 
@@ -435,7 +435,7 @@ def repeated_input_mismatch(train: pl.DataFrame, ahead: pl.DataFrame) -> dict[st
 
 def label(frame: pl.DataFrame, **columns: str | int) -> pl.DataFrame:
     """Validate a forecast frame and add the columns that identify its run."""
-    frame = FORECAST_SCHEMA.validate(frame)
+    frame = ForecastSchema.validate(frame)
     return frame.with_columns([pl.lit(value).alias(name) for name, value in columns.items()])
 
 
@@ -446,13 +446,13 @@ def write_forecasts(cfg: Config, stage: str, frames: list[pl.DataFrame]) -> None
     pl.concat(frames, how="diagonal_relaxed").write_parquet(path)
 
 
-def load_warm_fit(cfg: Config) -> dict[str, np.ndarray]:
+def load_warm_fit(cfg: Config) -> Posterior:
     """Load the stored draws of the warm fit."""
     with np.load(cfg.outputs / "warm_fit.npz") as stored:
         return {name: stored[name] for name in stored.files}
 
 
-def panel_base_prior(log_scale: np.ndarray) -> Prior:
+def panel_base_prior(log_scale: Float[np.ndarray, " series"]) -> Prior:
     """Return the base prior with the Normal fitted to the log scales of the warm series."""
     return base_prior(log_scale=(float(log_scale.mean()), float(log_scale.std())))
 
@@ -753,14 +753,18 @@ def load_estimator(cfg: Config, dynamics: Dynamics, seed: int) -> bf.BasicEstima
     return keras.saving.load_model(cfg.outputs / f"estimator_{dynamics}_{seed}.keras")
 
 
-def network_keys(cfg: Config, dynamics: Dynamics, seed: int, k: int) -> tuple[Array, Array]:
+def network_keys(
+    cfg: Config, dynamics: Dynamics, seed: int, k: int
+) -> tuple[PRNGKeyArray, PRNGKeyArray]:
     """Return the keys of the posterior draws and of the forecast of one network and context."""
     keys = random.split(stream(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
     key_network, key = random.split(reduce(random.fold_in, (seed, k), keys[3]))
     return key_network, key
 
 
-def simulated_actuals(future: np.ndarray, ids: list[str], days: list[date]) -> pl.DataFrame:
+def simulated_actuals(
+    future: Float[np.ndarray, " time series"], ids: list[str], days: list[date]
+) -> pl.DataFrame:
     """Lay simulated future sales out as the frame `score_forecasts` reads."""
     return pl.DataFrame(
         {
@@ -1037,10 +1041,10 @@ def stage_amortized(cfg: Config) -> None:
 
 
 def refit_seconds(
-    key: Array,
+    key: PRNGKeyArray,
     model: partial,
     context: PanelArrays,
-    inputs: np.ndarray,
+    inputs: Float[np.ndarray, " inputs duration series"],
     *,
     num_steps: int,
     num_draws: int,
@@ -1378,7 +1382,7 @@ def check_scored(
     name
         The forecast file of the stage that stored the run (`STAGE_FORECASTS`).
     forecast
-        A forecast of one method in the `src.data.FORECAST_SCHEMA` layout.
+        A forecast of one method in the `src.schemas.ForecastSchema` layout.
     information, dynamics, k
         The run, with the first seed.
 
@@ -1417,7 +1421,7 @@ def counterfactual_rows(
     the forecast.
     """
     return (
-        FORECAST_SCHEMA.validate(forecast)
+        ForecastSchema.validate(forecast)
         .join(ahead.select("unique_id", "ds", "availability"), on=["unique_id", "ds"])
         .select(
             "method",
@@ -1561,7 +1565,7 @@ def stage_score(cfg: Config) -> None:
     names = [c for c in RUN if c != "method"]
     scored = []
     for run, frame in forecasts.group_by(names):
-        scores = score_forecasts(frame.select(list(FORECAST_SCHEMA.columns)), actuals)
+        scores = score_forecasts(frame.select(list(ForecastSchema.to_schema().columns)), actuals)
         scored.append(
             scores.with_columns([pl.lit(v).alias(n) for n, v in zip(names, run, strict=True)])
         )

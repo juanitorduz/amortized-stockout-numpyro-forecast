@@ -1,4 +1,4 @@
-"""Tests for the features, the panel, its windows and the schemas."""
+"""Tests for the features, the panel and its windows."""
 
 from datetime import date, timedelta
 
@@ -9,8 +9,6 @@ import pytest
 from conftest import FIRST_DAY, make_raw
 
 from src.data import (
-    FORECAST_SCHEMA,
-    Information,
     build_panel,
     context_window,
     discount_magnitude,
@@ -20,7 +18,8 @@ from src.data import (
     sales_weighted_availability,
     to_arrays,
 )
-from src.names import FEATURES, INPUTS, QUANTILE_COLUMNS, QUANTILES
+from src.names import FEATURES, INPUTS
+from src.types import Information
 
 
 def _stock_status(out_of_stock_hours: list[int]) -> list[int]:
@@ -125,25 +124,6 @@ def test_build_panel_rejects_rows_that_break_the_panel_schema(
     corrupted = pl.when(first_row).then(pl.lit(value)).otherwise(pl.col(column)).alias(column)
     with pytest.raises(pandera.errors.SchemaError):
         build_panel(raw.with_columns(corrupted).lazy(), n_series=6, t_train=20, n_cold=2, seed=1)
-
-
-def _forecast_frame(values: list[float]) -> pl.DataFrame:
-    return pl.DataFrame(
-        {
-            "unique_id": ["a"],
-            "ds": [date(2024, 5, 1)],
-            "method": ["m"],
-            **{name: [value] for name, value in zip(QUANTILE_COLUMNS, values, strict=True)},
-        }
-    )
-
-
-def test_forecast_schema_accepts_sorted_quantiles_and_rejects_crossing_ones() -> None:
-    increasing = [float(q) for q in QUANTILES]
-    FORECAST_SCHEMA.validate(_forecast_frame(increasing))
-    crossing = [*increasing[:5], increasing[4] - 0.01, *increasing[6:]]
-    with pytest.raises(pandera.errors.SchemaError):
-        FORECAST_SCHEMA.validate(_forecast_frame(crossing))
 
 
 @pytest.mark.parametrize("k", [0, 7])

@@ -15,7 +15,6 @@ from scipy.stats import norm
 
 from src.benchmarks import (
     MAX_LAG,
-    LightGBMFit,
     _with_inputs,
     chronos_quantiles,
     fit_lightgbm,
@@ -26,14 +25,14 @@ from src.benchmarks import (
     statsforecast_quantiles,
 )
 from src.data import (
-    PANEL_SCHEMA,
     PLAN_WINDOW,
-    Information,
     context_window,
     forecast_window,
     inputs_ahead,
 )
-from src.names import COVARIATES, QUANTILE_COLUMNS, QUANTILES, Method
+from src.names import COVARIATES, QUANTILE_COLUMNS, QUANTILES
+from src.schemas import PanelSchema
+from src.types import Information, LightGBMFit
 
 LATE_ORIGIN = FIRST_DAY + timedelta(days=45)
 
@@ -58,7 +57,7 @@ def _make_panel(sales: np.ndarray, availability: np.ndarray, n_cold: int) -> pl.
             "post_launch": 0.0,
         }
     )
-    return PANEL_SCHEMA.validate(frame)
+    return PanelSchema.validate(frame)
 
 
 @pytest.fixture
@@ -500,7 +499,8 @@ def test_chronos_cross_learning_adds_the_warm_series_and_returns_the_cold_ones(
     assert past.filter(pl.col("unique_id").is_in(cold)).height == context.height
     assert sorted(future["unique_id"].unique()) == sorted(cold + warm)
     assert sorted(forecast["unique_id"].unique()) == cold
-    assert set(forecast["method"]) == {Method.CHRONOS_REPEATED}
+    label = "Chronos-2 + covariates + cross-learning, last inputs repeated"
+    assert set(forecast["method"]) == {label}
 
 
 def test_chronos_cross_learning_repeats_the_last_inputs_of_the_warm_series(
@@ -532,7 +532,8 @@ def test_chronos_cross_learning_hands_over_the_inputs_ahead_of_the_warm_series(
 
     assert handed.equals(warm_ahead.select(handed.columns).sort("unique_id", "ds"))
     assert handed.height == train["unique_id"].n_unique() * 5
-    assert set(forecast["method"]) == {Method.CHRONOS_AHEAD}
+    label = "Chronos-2 + covariates + cross-learning, inputs ahead"
+    assert set(forecast["method"]) == {label}
     assert sorted(forecast["unique_id"].unique()) == sorted(context["unique_id"].unique())
 
 

@@ -15,7 +15,6 @@ calibrated Normal forecast it is about 5% above the exact value.
 
 from collections.abc import Sequence
 from datetime import date
-from typing import Literal, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -23,31 +22,9 @@ from jaxtyping import Float
 from scipy.stats import bootstrap
 from utilsforecast.losses import mqloss
 
-from src.data import FORECAST_SCHEMA
 from src.names import QUANTILE_COLUMNS, QUANTILES, Column, Score
-
-Verdict = Literal["better", "not worse", "worse", "undecided"]
-"""The outcome of comparing a method with a reference (see `verdict()`)."""
-
-
-class Comparison(NamedTuple):
-    """A paired difference of mean scores between a method and a reference.
-
-    Attributes
-    ----------
-    difference
-        Mean score of the method minus mean score of the reference. Negative
-        favors the method.
-    low, high
-        The bounds of the bootstrap interval of ``difference``.
-    reference
-        Mean score of the reference.
-    """
-
-    difference: float
-    low: float
-    high: float
-    reference: float
+from src.schemas import ForecastSchema
+from src.types import Comparison, Verdict
 
 
 def quantile_forecast(
@@ -74,7 +51,7 @@ def quantile_forecast(
     Returns
     -------
     polars.DataFrame
-        A frame in the `src.data.FORECAST_SCHEMA` layout.
+        A frame in the `src.schemas.ForecastSchema` layout.
     """
     quantiles = np.quantile(np.clip(draws, 0.0, None), QUANTILES, axis=0)
     num_days, num_series = quantiles.shape[1:]
@@ -89,7 +66,7 @@ def quantile_forecast(
             },
         }
     )
-    return FORECAST_SCHEMA.validate(frame)
+    return ForecastSchema.validate(frame)
 
 
 def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFrame:
@@ -98,7 +75,7 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     Parameters
     ----------
     forecasts
-        Quantile forecasts in the `src.data.FORECAST_SCHEMA` layout, of one or
+        Quantile forecasts in the `src.schemas.ForecastSchema` layout, of one or
         several methods.
     actuals
         The observed sales, with the columns ``unique_id``, ``ds`` and ``y``.
@@ -125,12 +102,12 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     Raises
     ------
     pandera.errors.SchemaError
-        If ``forecasts`` breaks `src.data.FORECAST_SCHEMA`.
+        If ``forecasts`` breaks `src.schemas.ForecastSchema`.
     ValueError
         If a forecast row has no observed sales.
     """
     keys = [Column.METHOD, Column.UNIQUE_ID, Column.DS]
-    forecasts = FORECAST_SCHEMA.validate(forecasts)
+    forecasts = ForecastSchema.validate(forecasts)
     scored = forecasts.join(
         actuals.select(Column.UNIQUE_ID, Column.DS, Column.Y), on=[Column.UNIQUE_ID, Column.DS]
     )

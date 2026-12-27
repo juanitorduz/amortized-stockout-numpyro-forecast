@@ -1,7 +1,7 @@
 r"""Benchmark forecasters: Nixtla models, LightGBM and Chronos-2 as quantile forecasts.
 
-Every function reads windows in the `src.data.PANEL_SCHEMA` layout and returns
-the quantile frame of `src.data.FORECAST_SCHEMA`: one row per method, series
+Every function reads windows in the `src.schemas.PanelSchema` layout and returns
+the quantile frame of `src.schemas.ForecastSchema`: one row per method, series
 and forecast day with the 19 levels of `src.names.QUANTILES`. The forecasts are
 clipped at zero and the quantiles of a row are sorted, so they do not cross.
 
@@ -25,12 +25,12 @@ LightGBM and torch must not be loaded in one process on macOS, so
 """
 
 from itertools import pairwise
-from typing import Any, NamedTuple, cast
+from typing import Any, cast
 
 import numpy as np
 import polars as pl
 
-from src.data import FORECAST_SCHEMA, PLAN_WINDOW, Information
+from src.data import PLAN_WINDOW
 from src.names import (
     COVARIATES,
     DAYS_PER_WEEK,
@@ -41,6 +41,8 @@ from src.names import (
     Input,
     Method,
 )
+from src.schemas import ForecastSchema
+from src.types import Information, LightGBMFit
 
 LEVELS = tuple(range(10, 100, 10))
 """The central interval levels (in percent) whose bounds are the quantile levels."""
@@ -51,10 +53,17 @@ MAX_LAG = 7
 MAX_ROLLING_WINDOW = 28
 """Longest window of the rolling mean of the LightGBM features."""
 
-_HALF = 0.5
-_MIN_CONTEXT = 3
-_MIN_CONTEXT_FITTED = 7
-_MIN_CONTEXT_SEASONAL = 14
+HALF = 0.5
+"""The quantile level of the median, which the point forecast stands for."""
+
+MIN_CONTEXT = 3
+"""Fewest context days of ``Naive`` and ``HistoricAverage``."""
+
+MIN_CONTEXT_FITTED = 7
+"""Fewest context days of ``AutoETS`` and ``AutoTheta``."""
+
+MIN_CONTEXT_SEASONAL = 14
+"""Fewest context days of a model with a weekly season."""
 
 
 def _empty_forecast() -> pl.DataFrame:
@@ -87,7 +96,7 @@ def _quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
 
 
 def _validated(frame: pl.DataFrame) -> pl.DataFrame:
-    return FORECAST_SCHEMA.validate(frame.sort(Column.METHOD, Column.UNIQUE_ID, Column.DS))
+    return ForecastSchema.validate(frame.sort(Column.METHOD, Column.UNIQUE_ID, Column.DS))
 
 
 def _interval_column(model: str, quantile: float) -> str:
@@ -97,9 +106,9 @@ def _interval_column(model: str, quantile: float) -> str:
     quantile ``(1 - L / 100) / 2``, the upper bound is ``(1 + L / 100) / 2``,
     and the point forecast stands for the median.
     """
-    if quantile == _HALF:
+    if quantile == HALF:
         return model
-    side = "lo" if quantile < _HALF else "hi"
+    side = "lo" if quantile < HALF else "hi"
     return f"{model}-{side}-{round(abs(200 * quantile - 100))}"
 
 
@@ -108,14 +117,14 @@ def _local_models(k: int) -> dict[str, Any]:
     from statsforecast.models import AutoETS, AutoTheta, HistoricAverage, Naive, SeasonalNaive
 
     models: dict[str, Any] = {}
-    if k >= _MIN_CONTEXT:
+    if k >= MIN_CONTEXT:
         models[Method.NAIVE] = Naive(alias=Method.NAIVE)
         models[Method.HISTORIC_AVERAGE] = HistoricAverage(alias=Method.HISTORIC_AVERAGE)
-    if k >= _MIN_CONTEXT_FITTED:
-        season_length = DAYS_PER_WEEK if k >= _MIN_CONTEXT_SEASONAL else 1
+    if k >= MIN_CONTEXT_FITTED:
+        season_length = DAYS_PER_WEEK if k >= MIN_CONTEXT_SEASONAL else 1
         models[Method.AUTO_ETS] = AutoETS(season_length=season_length, alias=Method.AUTO_ETS)
         models[Method.AUTO_THETA] = AutoTheta(season_length=season_length, alias=Method.AUTO_THETA)
-    if k >= _MIN_CONTEXT_SEASONAL:
+    if k >= MIN_CONTEXT_SEASONAL:
         models[Method.SEASONAL_NAIVE] = SeasonalNaive(
             season_length=DAYS_PER_WEEK, alias=Method.SEASONAL_NAIVE
         )
@@ -156,7 +165,7 @@ def statsforecast_quantiles(
     Returns
     -------
     polars.DataFrame
-        The forecasts in the `src.data.FORECAST_SCHEMA` layout, ``method`` being
+        The forecasts in the `src.schemas.ForecastSchema` layout, ``method`` being
         the model name. The frame is empty for ``k < 3``. A single series can
         still get an interval of zero width (three equal sales, for one):
         `src.evaluation.score_forecasts` marks those rows.
@@ -241,21 +250,6 @@ def _with_inputs(
         **lags,
         availability_mean=mean.over(Column.UNIQUE_ID),
     )
-
-
-class LightGBMFit(NamedTuple):
-    """The LightGBM quantile models of one context length and information set.
-
-    Attributes
-    ----------
-    forecaster
-        The fitted ``mlforecast.MLForecast``.
-    context_days
-        Number of context days the sales features were built for.
-    """
-
-    forecaster: Any
-    context_days: int
 
 
 def lightgbm_rows(
@@ -481,7 +475,7 @@ def lightgbm_quantiles(
     Returns
     -------
     polars.DataFrame
-        The forecasts in the `src.data.FORECAST_SCHEMA` layout with the method
+        The forecasts in the `src.schemas.ForecastSchema` layout with the method
         ``"LightGBM"``. The frame is empty if ``model`` is ``None`` or
         ``context`` has no rows.
 
@@ -630,7 +624,7 @@ def chronos_quantiles(
     Returns
     -------
     polars.DataFrame
-        The forecasts in the `src.data.FORECAST_SCHEMA` layout. The frame is
+        The forecasts in the `src.schemas.ForecastSchema` layout. The frame is
         empty for ``k = 0``.
 
     Raises
@@ -715,7 +709,7 @@ def population_quantiles(
     Returns
     -------
     polars.DataFrame
-        The forecasts in the `src.data.FORECAST_SCHEMA` layout with the method
+        The forecasts in the `src.schemas.ForecastSchema` layout with the method
         ``"population"``.
 
     Raises
