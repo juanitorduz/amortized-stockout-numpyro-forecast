@@ -14,8 +14,8 @@ exactly once, or `times` times, so an edit of a number in the prose fails here. 
 here as the lines of a LaTeX tabular, and the tabular of the paper must equal these lines: paste
 the output of `--tables` into the source, never type a row. `--pages` needs `pdftoppm` (poppler).
 
-The rows of the table of the one-pager are recomputed, and every sentence of its body must be a
-sentence of the paper, which may end or start at a clause. Its captions are not checked.
+The rows of the table of the one-pager and its sentences with a result are built here from results/,
+and the one-pager must hold each of them exactly once. Its captions are not checked.
 """
 
 import json
@@ -44,6 +44,7 @@ AHEAD = "Chronos-2 + covariates + cross-learning, inputs ahead"
 REFIT = "svi (population prior)"
 BASE = "svi (base prior)"
 FIGURE = ("amortized", REFIT, BASE, "LightGBM", REPEATED, AHEAD)
+PERCENT = r"\%"
 CHECKS = 0
 SKIPPED: list[str] = []
 FAILED: list[str] = []
@@ -130,12 +131,6 @@ def check(
         ]
     FAILED.extend(f"{claim}: {error}" for error in errors)
     print(f"{'FAIL' if errors else 'ok  '}  {claim}: {printed}")
-
-
-def plain(markdown: str) -> str:
-    """Return a text without its bold, its code marks, its links and its cross references."""
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", markdown)
-    return re.sub(r"\*\*|`| \(@[^)]+\)", "", text)
 
 
 def span(values: list[float], digits: int) -> tuple[float, float]:
@@ -883,6 +878,11 @@ def number(
         f"{round(value, digits) + 0.0:{'+' if sign else ''},.{digits}f}".replace(",", "{,}") + unit
     )
     return f"$\\mathbf{{{text}}}$" if bold else f"${text}$"
+
+
+def ends(values: list[float]) -> str:
+    """Print the smallest and the largest percentage of a list as a range."""
+    return f"{number(min(values), 1, PERCENT)} to {number(max(values), 1, PERCENT)}"
 
 
 def latex(text: str) -> str:
@@ -2147,36 +2147,66 @@ else:
         times=len(TABLES),
     )
 
-    # The one-pager
+    # The one-pager: the rows of its table and its sentences, built here from the results.
     one_pager = ONE_PAGER.read_text()
-    for label, method in {
+    labels = {
         "Network": "amortized",
         "Refit": REFIT,
         "LightGBM": "LightGBM",
         "Chronos-2": REPEATED,
-    }.items():
-        inside = [share(cells) for cells in planned[method]]
-        ranges = [
-            f"{number(min(values), digits, unit)} to {number(max(values), digits, unit)}"
-            for values, digits, unit in ((mean_score[method], 3, ""), (inside, 1, r"\%"))
-        ]
-        row = f"{label} & {' & '.join(ranges)} \\\\"
+    }
+    shares = {m: [share(cells) for cells in planned[m]] for m in labels.values()}
+    best = lowest({m: mean_score[m] for m in labels.values()})
+    for label, m in labels.items():
+        scores = [number(v, 3, bold=best[i] == m) for i, v in enumerate(mean_score[m])]
+        # The shaded intervals hold less than 85% of the sales at every origin.
+        shade = r"\cellcolor{C1!30}" if max(shares[m]) < 85 else ""
+        row = " & ".join([label, *scores, shade + ends(shares[m])]) + r" \\"
         check(f"one-pager: row of {label}", True, True, row, text=one_pager)
-    # The body: no header, no raw LaTeX, no headings, no line of a div or of an embedded figure.
-    body = re.sub(r"(?s)\A---.*?\n---\n|```\{=latex\}.*?```", "", one_pager)
-    lines = [re.sub(r"^\d\. ", "", line) for line in body.splitlines()]
-    sentences = [
-        sentence
-        for line in lines
-        if line and not line.startswith(("#", ":::", "{{<"))
-        for sentence in re.split(r"(?<=\.) ", plain(line))
-    ]
-    paper = plain(TEXT).lower()
+    half, empty = (number(factor(*medians["loc"], a), 1, PERCENT) for a in (0.5, 0.0))
+    refit_time, network_time = (
+        float(np.median([timings[o]["200_series"][m] for o in ORIGINS]))
+        for m in ("svi", "amortized")
+    )
+    days = [date.fromisoformat(panel[o]["origin"]) for o in ORIGINS]
+    largest_drop = -min(per_origin("LightGBM", pl.col("lift").min()))
+    for claim in (
+        f"the model to {number(panel[34]['warm'], 0)} **warm** series",
+        f"each with {number(panel[34]['cold'], 0)} cold series",
+        " & ".join(f"{day:%B} {day.day}" for day in days),
+        f"sells {half} of its demand at half availability and only {empty} on a day without",
+        f"LightGBM does so for {ends(negative['LightGBM'])} of the series, all with a plan above "
+        f"$80\\%$ and by at most {number(largest_drop, 1, PERCENT)}",
+        f"Chronos-2 does so for {ends(negative[REPEATED])}",
+        f"for a plan below $80\\%$ its median lift is {ends(per_origin(REPEATED, low))}, "
+        f"against {ends(per_origin('amortized', low))} for the network",
+        f"its intervals contain only {ends(shares['LightGBM'])}. "
+        f"Those of the network contain {ends(shares['amortized'])}",
+        f"the refit takes about {number(refit_time, 0)} seconds",
+    ):
+        check(f"one-pager: {claim}", True, True, claim, text=one_pager)
+    three_days = [cells.filter(pl.col("k") == 3) for cells in planned["amortized"]]
     check(
-        f"one-pager: the {len(sentences)} sentences that the paper lacks",
-        [s for s in sentences if s.rstrip(".:").lower() not in paper],
-        [],
-        "title-meta",
+        "one-pager: the claims in words",
+        (
+            verdicts_of(REFIT, "planned", "product_id"),
+            [m for m in FIGURE if max(ranks[m]) <= 2],
+            sum(short[o]["LightGBM"] < short[o]["amortized"] for o in ORIGINS),
+            (best.count("LightGBM"), best.count(REPEATED)),
+            all(share(cells) > nominal(cells) for cells in three_days),
+            round(network_time, 1),
+            all(9 < once[o] / 60 < 10 for o in ORIGINS),
+        ),
+        (["not worse"] * 4, ["amortized"], 2, (1, 1), True, 0.5, True),
+        (
+            "the network is as accurate as the refit",
+            "the network is the only method whose score is among the two lowest at every date, "
+            "although LightGBM is lower at two of them",
+            "LightGBM and Chronos-2 each have the lowest score at one date",
+            "They are too wide with $3$ days of sales",
+            "and the network about half a second",
+            "Its training ($9$ to $10$ minutes per date)",
+        ),
         text=one_pager,
     )
 if FAILED:
