@@ -1,4 +1,4 @@
-"""Recompute every number and every table of the white paper from results/.
+"""Recompute every number and every table of the white paper from results/, and check the one-pager.
 
 Run from the repository root:
 
@@ -13,6 +13,9 @@ the paper prints a word instead of a number ("never", "most"). The paper must ho
 exactly once, or `times` times, so an edit of a number in the prose fails here. A table is built
 here as the lines of a LaTeX tabular, and the tabular of the paper must equal these lines: paste
 the output of `--tables` into the source, never type a row. `--pages` needs `pdftoppm` (poppler).
+
+The ranges of the table of the one-pager are recomputed, and every other number or range of the
+one-pager must be printed in the paper. That a number sits next to the right claim is not checked.
 """
 
 import json
@@ -33,6 +36,7 @@ from scipy.stats import spearmanr
 
 PAPER = Path("docs/white_paper/v1/amortized-stockout-numpyro-forecast-v1.qmd")
 TEXT = PAPER.read_text()
+ONE_PAGER = Path("docs/one_pager/v1/one-pager-amortized-stockout-numpyro-forecast-v1.qmd")
 ORIGINS = (34, 48, 62, 76)
 CONTEXTS = (3, 7, 14, 28)
 REPEATED = "Chronos-2 + covariates + cross-learning, last inputs repeated"
@@ -75,6 +79,11 @@ if "--pages" in sys.argv:
     if max(page_gaps[:-1]) > 0.25:
         msg = "a page before the last one is more than a quarter empty"
         raise AssertionError(msg)
+    one_pager_pages = len(blank_gaps(ONE_PAGER.with_suffix(".pdf")))
+    print(f"one-pager: {one_pager_pages} page(s)")
+    if one_pager_pages != 1:
+        msg = "the one-pager does not fit on one page"
+        raise AssertionError(msg)
     sys.exit()
 
 
@@ -98,21 +107,26 @@ def summary(origin: int, name: str) -> dict:
 
 
 def check(
-    claim: str, computed: object, printed: object, quote: str | tuple[str, ...], times: int = 1
+    claim: str,
+    computed: object,
+    printed: object,
+    quote: str | tuple[str, ...],
+    times: int = 1,
+    text: str = TEXT,
 ) -> None:
-    """Compare a computed value with the printed one and with the text of the paper that prints it.
+    """Compare a computed value with the printed one and with the text that prints it.
 
-    The paper must hold every fragment of the quote exactly `times` times. A check that fails is
-    listed and the run goes on, so that one run shows every number to read again.
+    The text (the paper by default) must hold every fragment of the quote exactly `times` times. A
+    check that fails is listed and the run goes on, so that one run shows every number to read again.
     """
     global CHECKS
     CHECKS += 1
     errors = [f"computed {computed}, printed {printed}"] if computed != printed else []
     if "--tables" not in sys.argv:  # the tables are printed before the prose is final
         errors += [
-            f"the paper holds {TEXT.count(fragment)} times, not {times}: {fragment}"
+            f"the text holds {text.count(fragment)} times, not {times}: {fragment}"
             for fragment in ((quote,) if isinstance(quote, str) else quote)
-            if TEXT.count(fragment) != times
+            if text.count(fragment) != times
         ]
     FAILED.extend(f"{claim}: {error}" for error in errors)
     print(f"{'FAIL' if errors else 'ok  '}  {claim}: {printed}")
@@ -2125,6 +2139,54 @@ else:
         len(TABLES),
         "\\begin{tabular}",
         times=len(TABLES),
+    )
+
+    # The one-pager
+    one_pager = ONE_PAGER.read_text()
+    columns = ("amortized", REFIT, "LightGBM", REPEATED)
+    negative_share = 100 * NEGATIVE.mean()
+    rows = {
+        "Forecast error (CRPS, units sold)": ([mean_score[m] for m in columns], 3, "", False),
+        r"Sales inside the $90\%$ interval": (
+            [[share(cells) for cells in planned[m]] for m in columns],
+            1,
+            r"\%",
+            False,
+        ),
+        "Series whose forecast falls with a full shelf": (
+            [None if m == REFIT else per_origin(m, negative_share) for m in columns],
+            1,
+            r"\%",
+            False,
+        ),
+        r"Median rise with a full shelf, plan below $80\%$": (
+            [None if m == REFIT else per_origin(m, low) for m in columns],
+            1,
+            r"\%",
+            True,
+        ),
+    }
+    row_lines = []
+    for label, (values, digits, unit, sign) in rows.items():
+        cells = []
+        for column in values:
+            if column is None:
+                cells.append("not run")
+                continue
+            ends = [number(v, digits, unit, sign=sign) for v in (min(column), max(column))]
+            cells.append(" to ".join(dict.fromkeys(ends)))
+        row_lines.append(f"{label} & {' & '.join(cells)} \\\\")
+        check(f"one-pager: {label}", True, True, row_lines[-1], text=one_pager)
+    prose = re.sub(r"(?s)\\begin\{tikzpicture\}.*?\\end\{tikzpicture\}", "", one_pager)
+    for line in row_lines:
+        prose = prose.replace(line, "")
+    printed_numbers = re.findall(r"\$[^$\n]+\$(?: to \$[^$\n]+\$)?", prose)
+    check(
+        f"one-pager: the other {len(printed_numbers)} numbers and ranges that the paper lacks",
+        [fragment for fragment in printed_numbers if fragment not in TEXT],
+        [],
+        "title-meta",
+        text=one_pager,
     )
 if FAILED:
     raise AssertionError(f"{len(FAILED)} of {CHECKS} checks failed:\n" + "\n".join(FAILED))
