@@ -144,12 +144,30 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     )
 
 
-def _mean_of_sums(
+def mean_from_cluster_sums(
     sums: Float[np.ndarray, " *resamples clusters"],
     counts: Float[np.ndarray, " *resamples clusters"],
     axis: int = -1,
 ) -> Float[np.ndarray, " *resamples"]:
-    """Mean over cells from per-cluster sums and counts."""
+    """Mean over cells from per-cluster sums and counts.
+
+    This is the statistic of `paired_bootstrap()`. A cluster weighs as many
+    cells as it holds, so the result differs from the mean of the cluster means.
+
+    Parameters
+    ----------
+    sums
+        The sum over the cells of each cluster, shape ``(..., clusters)``.
+    counts
+        The number of cells of each cluster, same shape.
+    axis
+        The axis of the clusters.
+
+    Returns
+    -------
+    numpy.ndarray
+        The mean over the cells of all clusters, one per resample.
+    """
     return sums.sum(axis=axis) / counts.sum(axis=axis)
 
 
@@ -224,7 +242,7 @@ def paired_bootstrap(
     difference, cells = clusters["difference"].to_numpy(), clusters["cells"].to_numpy()
     interval = bootstrap(
         (difference, cells),
-        _mean_of_sums,
+        mean_from_cluster_sums,
         paired=True,
         vectorized=True,
         n_resamples=n_resamples,
@@ -240,7 +258,7 @@ def paired_bootstrap(
     )
 
 
-def verdict(comparison: Comparison, margin: float = 0.02) -> Verdict:
+def comparison_verdict(comparison: Comparison, margin: float = 0.02) -> Verdict:
     """Classify a comparison with the rule fixed before the study was run.
 
     Parameters

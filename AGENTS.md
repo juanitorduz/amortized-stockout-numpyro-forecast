@@ -23,11 +23,14 @@ The package is glue around libraries. Before you write a function, check that no
 
 - **Array layout:** time at axis `-2`, the series axis at `-1`, batch axes to the left. Sales are `(time, series)`; the model inputs are `(input, time, series)` in the order of `src.names.INPUTS`.
 - **Functional style:** plain functions and `NamedTuple` containers, no class hierarchy, no global state. The model is one module-level function `(covariates, data=None, *, prior, scale=None)`; bind `prior` and `scale` with `functools.partial`.
+- **Function names:** a name says what the function does and to what, so that a call reads without the docstring (`sort_and_validate_forecast`, `panel_to_arrays`). A word that fits any module (`validated`, `label`) needs its object.
 - **`rng_key` first:** every function that consumes JAX randomness takes `rng_key` as its first parameter, required and positional.
+- **JAX first:** write the array code of `src/` with `jax.numpy`, and use `jax.jit` and `jax.vmap` on small functions in place of a Python loop over arrays of one shape. Convert to NumPy once, where polars, BayesFlow or a file takes the array. The numbers of the study stay the same bit for bit, and `jit`, `vmap` or `jnp.arcsinh` can change the last bit. Compare the new code with the sets stored in `outputs/` by exact equality before you adopt it, and where the bits change keep the old operation with a line that says why (see `network_inputs` and `simulate_training_set`).
 - **No nested functions.** The import hook decorates a nested function again on every call, and a decorated nested function cannot be pickled for joblib. Use a module-level function and `functools.partial`.
 - **Names:** the columns, sites, coordinates, method labels, dictionary keys and download locations of `src/` live in `src/names.py`, each as a `Final` string attribute of a plain class (`Column.DS`, `Site.LEVEL`, `Method.LIGHTGBM`). The ordered tuples built from them (`INPUTS`, `COORDINATES`, `TARGETS`) are there too. Code in `src/` imports the constant. The tests spell the stored values, to pin them. The values never change, since the tables in `results/` store them. An option of a `Literal` hint and a helper column of one module stay literals. The fields of the pandera models in `src/schemas.py` spell the columns too, so a new column goes in both files. A numeric setting stays in the module that uses it, except `DAYS_PER_WEEK` and `QUANTILES`, from which names are built.
 - **Constants:** a module constant of `src/` has no leading underscore (`LINKS`, not `_LINKS`) and a docstring below it.
 - **Types:** the type aliases (`Posterior`, `Information`) and the `NamedTuple` containers (`MultivariateNormalPrior`, `PanelArrays`) of `src/` live in `src/types.py`. Neither `src/names.py` nor `src/types.py` imports from the package or holds a function, so they have no test file of their own.
+- **Paths:** the root of the repository is `ROOT` in `scripts/paths.py`. The folders `outputs/` and `results/` are relative to the working directory, since the tests run the stages in a temporary folder.
 - **Integer literals:** write integers with four or more digits with underscore separators (`60_000`).
 - **Runtime type checks:** `src/__init__.py` installs the jaxtyping import hook with beartype, so every function is checked at call time without a decorator. A module is only checked if it is imported inside the `install_import_hook` block: add every new module there.
 - **Optional libraries:** `torch`, `chronos`, `statsforecast`, `mlforecast` and `lightgbm` are imported inside the functions that use them. `import src` must load none of them (CI checks this). LightGBM and torch must not be imported in one process on macOS: they ship two OpenMP runtimes and crash.
@@ -38,14 +41,14 @@ The package is glue around libraries. Before you write a function, check that no
 ## Hard requirements
 
 - Every function has complete input and return type hints, checked with `ty`.
-- Every public function has a NumPy-style docstring (ruff `D`).
+- Every function of `src/` is public, so its name has no leading underscore. It has a NumPy-style docstring with the *Parameters*, *Returns* and *Raises* sections that apply, and at least one unit test fails when it breaks: its own, or the one of a caller that already checks it.
 - **Line length:** the formatter targets 99 characters; `E501` fires above 120.
 - **jaxtyping:** annotate array shapes as `Float[Array, " time series"]` with a leading space in the shape string. Take `Array` and `PRNGKeyArray` (a random key) from `jaxtyping`, and write `Float[ArrayLike, " time series"]` with `jax.typing.ArrayLike` for a NumPy or JAX argument that the function converts with `jnp.asarray`. With a shape of only `*batch` or `...` that hint also accepts a scalar, so write `Float[Array | np.ndarray, " *batch"]` there. Do not define an alias of `jax.Array`. Do not use `from __future__ import annotations`.
 - **Sampled values and `ty`:** `numpyro.sample` is annotated as returning `ArrayLike`. Narrow with `jnp.asarray(numpyro.sample(...))` when the value is indexed.
 
 ## Tests
 
-`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Three files stand apart. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
+`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Four files stand apart. `tests/test_typecheck.py` checks the import hook of `src/__init__.py`. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
 
 - A test checks behavior a user of the function could get wrong or rely on: a value on rows you can check by hand, a boundary, an invariant, an error. Do not test that a function forwards its arguments, that an output is non-empty, or the text of the source.
 - Before you add a test, break the code it protects and run the suite. The new test must fail, and if an existing test fails too, you do not need the new one. Do not test what a library does or repeat a declaration (the range of a schema column), and add a parameter case only for a new path or a boundary.
@@ -131,7 +134,7 @@ Four mechanical rules hold everywhere:
 
 - Define every symbol in prose before its display formula, and the estimand before the estimator.
 - One letter means one thing: $k$ is the context length everywhere. The indices show how a symbol varies ($\rho_s$ differs by series). Use the notation of the field and relate it to the notation of the key reference.
-- Write the data generating process of every model as a LaTeX block, and tie each formula to the code that implements it: `src/model.py`, `panel_model`, the transforms in `unpack`, the links in `LINKS`.
+- Write the data generating process of every model as a LaTeX block, and tie each formula to the code that implements it: `src/model.py`, `panel_model`, the transforms in `unpack_series_parameters`, the links in `LINKS`.
 - Put integrals and multi-step derivations in display math, one formula per line, with no blank line inside an `align*` block.
 - Write distributions as `\text{Normal}` (also `\text{LogNormal}`, `\text{MultivariateNormal}`). Use `\text{E}` for expectations, `\text{P}` for probabilities, `\perp` for independence and `\mid` for conditioning.
 - Add a short remark for a natural variant of a formula.

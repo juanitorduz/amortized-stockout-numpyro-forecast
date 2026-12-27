@@ -47,6 +47,7 @@ from jax import random
 from jaxtyping import Float, PRNGKeyArray
 from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
+from paths import ROOT
 
 from src.amortizer import (
     build_workflow,
@@ -56,7 +57,7 @@ from src.amortizer import (
     sample_posterior,
     simulate_training_set,
     simulate_windows,
-    train,
+    train_workflow,
 )
 from src.benchmarks import (
     MAX_LAG,
@@ -75,12 +76,18 @@ from src.data import (
     context_window,
     forecast_window,
     inputs_ahead,
-    load_raw,
-    to_arrays,
+    load_raw_dataset,
+    panel_to_arrays,
 )
-from src.evaluation import paired_bootstrap, quantile_forecast, score_forecasts, verdict
+from src.evaluation import comparison_verdict, paired_bootstrap, quantile_forecast, score_forecasts
 from src.inference import fit_panel, population_draws, population_prior
-from src.model import base_prior, end_of_window, panel_model, simulate, unpack
+from src.model import (
+    base_prior,
+    move_state_to_window_end,
+    panel_model,
+    simulate_panel,
+    unpack_series_parameters,
+)
 from src.names import COVARIATES, QUANTILE_COLUMNS, TARGETS, ChronosLocation
 from src.schemas import ForecastSchema
 from src.types import Dynamics, MultivariateNormalPrior, PanelArrays, Posterior
@@ -108,9 +115,6 @@ RECORDED_AVAILABILITY = "recorded availability"
 
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
-
-REPOSITORY = Path(__file__).resolve().parents[1]
-"""Root of the repository, where git is asked for the commit of the code."""
 
 STAGE_FORECASTS = {
     "amortized": "amortized",
@@ -196,19 +200,19 @@ def load_study(cfg: Config) -> Study:
     origin = panel.select(pl.col("ds").min()).item() + timedelta(days=cfg.origin)
     warm = panel.filter(pl.col("split") == "warm")
     train = warm.filter(pl.col("ds") < origin)
-    arrays = to_arrays(train)
+    arrays = panel_to_arrays(train)
     last_week = context_window(warm, origin, PLAN_WINDOW)
     return Study(
         panel=panel,
         origin=origin,
         warm=arrays,
-        warm_ahead=to_arrays(forecast_window(warm, origin, cfg.horizon)),
+        warm_ahead=panel_to_arrays(forecast_window(warm, origin, cfg.horizon)),
         scale=arrays.sales.mean(axis=0),
         default_availability=float(last_week["availability"].to_numpy().mean()),
     )
 
 
-def stream(cfg: Config, stage: str, *job: int) -> PRNGKeyArray:
+def job_key(cfg: Config, stage: str, *job: int) -> PRNGKeyArray:
     """Return the random key of one job of a stage.
 
     Parameters
@@ -244,7 +248,7 @@ def write_json(path: Path, content: dict) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n")
 
 
-def git(*arguments: str, root: Path = REPOSITORY) -> str:
+def run_git(*arguments: str, root: Path = ROOT) -> str:
     """Run a git command in a repository and return its output."""
     return subprocess.run(  # noqa: S603
         ["git", "-C", str(root), *arguments],  # noqa: S607
@@ -254,7 +258,7 @@ def git(*arguments: str, root: Path = REPOSITORY) -> str:
     ).stdout.strip()
 
 
-def current_commit(root: Path = REPOSITORY) -> str:
+def current_commit(root: Path = ROOT) -> str:
     """Return the last commit that changed the code, marked when the code differs from it.
 
     The code is the package, the scripts and the locked dependencies. A commit
@@ -275,15 +279,15 @@ def current_commit(root: Path = REPOSITORY) -> str:
         states of uncommitted code get two names.
     """
     code = ("src", "scripts", "pyproject.toml", "uv.lock")
-    commit = git("log", "-1", "--format=%H", "--", *code, root=root)
-    changed = git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
+    commit = run_git("log", "-1", "--format=%H", "--", *code, root=root)
+    changed = run_git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
     if not changed:
         return commit
-    difference = git("diff", "HEAD", "--", *code, root=root)
+    difference = run_git("diff", "HEAD", "--", *code, root=root)
     return f"{commit}-dirty-{sha256((changed + difference).encode()).hexdigest()[:8]}"
 
 
-def provenance(cfg: Config) -> dict:
+def stage_provenance(cfg: Config) -> dict:
     """Return the configuration and the commit a stage runs with, as JSON stores them."""
     return json.loads(json.dumps(asdict(cfg))) | {"commit": current_commit()}
 
@@ -314,7 +318,7 @@ def stage_seconds(cfg: Config) -> dict[str, float]:
         another configuration than the current ones, or if the stored forecast
         files are not exactly those of `STAGE_FORECASTS`.
     """
-    expected = provenance(cfg)
+    expected = stage_provenance(cfg)
     paths = {name: cfg.outputs / "stages" / f"{name}.json" for name in STAGES if name != "score"}
     missing = [name for name, path in paths.items() if not path.exists()]
     if missing:
@@ -433,7 +437,7 @@ def repeated_input_mismatch(train: pl.DataFrame, ahead: pl.DataFrame) -> dict[st
     }
 
 
-def label(frame: pl.DataFrame, **columns: str | int) -> pl.DataFrame:
+def label_forecast(frame: pl.DataFrame, **columns: str | int) -> pl.DataFrame:
     """Validate a forecast frame and add the columns that identify its run."""
     frame = ForecastSchema.validate(frame)
     return frame.with_columns([pl.lit(value).alias(name) for name, value in columns.items()])
@@ -460,7 +464,7 @@ def panel_base_prior(log_scale: Float[np.ndarray, " series"]) -> MultivariateNor
 def stage_panel(cfg: Config) -> None:
     """Build and store the panel, and a summary of it."""
     panel = build_panel(
-        load_raw(),
+        load_raw_dataset(),
         n_series=cfg.n_series,
         t_train=cfg.origin,
         n_cold=cfg.n_cold,
@@ -521,7 +525,7 @@ def stage_warm(cfg: Config) -> None:
     study = load_study(cfg)
     local_forecasts = statsforecast_quantiles(warm_history(study), cfg.horizon)
     model = partial(panel_model, prior=base_prior(), scale=study.scale)
-    key_fit, key_forecast = random.split(stream(cfg, "warm"))
+    key_fit, key_forecast = random.split(job_key(cfg, "warm"))
     fit = fit_panel(
         key_fit,
         model,
@@ -622,8 +626,8 @@ def recovery_job(cfg: Config, truth: Dynamics) -> pl.DataFrame:
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     truth_prior = population_prior(posterior, posterior["log_scale"], k=cfg.origin, dynamics=truth)
-    key_simulate, key_fit = random.split(stream(cfg, "recovery", TREATMENTS.index(truth)))
-    draw = simulate(key_simulate, study.warm.inputs, prior=truth_prior)
+    key_simulate, key_fit = random.split(job_key(cfg, "recovery", TREATMENTS.index(truth)))
+    draw = simulate_panel(key_simulate, study.warm.inputs, prior=truth_prior)
     u_true = np.asarray(draw["u"][0])
     scale = np.exp(u_true[:, 0])
     fit = fit_panel(
@@ -635,9 +639,11 @@ def recovery_job(cfg: Config, truth: Dynamics) -> pl.DataFrame:
         num_draws=cfg.posterior_draws,
         batch_size=100,
     )
-    true = unpack(jnp.asarray(u_true[:, 1:]), scale=scale)
+    true = unpack_series_parameters(jnp.asarray(u_true[:, 1:]), scale=scale)
     draws = fit.posterior["u"]
-    fitted = unpack(jnp.asarray(draws), scale=np.broadcast_to(scale, draws.shape[:2]))
+    fitted = unpack_series_parameters(
+        jnp.asarray(draws), scale=np.broadcast_to(scale, draws.shape[:2])
+    )
     names = ("drift_scale", "slope_damping", "slope_scale", "sigma")
     return pl.concat(
         pl.DataFrame(
@@ -671,10 +677,12 @@ def train_job(cfg: Config, dynamics: Dynamics, seed: int) -> dict:
         sets = {name: stored[name] for name in stored.files}
     training = {name[len("train_") :]: v for name, v in sets.items() if name.startswith("train_")}
     held_out = {name[len("val_") :]: v for name, v in sets.items() if name.startswith("val_")}
-    key = stream(cfg, "train", TREATMENTS.index(dynamics), seed)
+    key = job_key(cfg, "train", TREATMENTS.index(dynamics), seed)
     workflow = build_workflow(seed=integer_seed(key))
     start = perf_counter()
-    history = train(workflow, training, held_out, epochs=cfg.epochs, batch_size=cfg.batch_size)
+    history = train_workflow(
+        workflow, training, held_out, epochs=cfg.epochs, batch_size=cfg.batch_size
+    )
     seconds = perf_counter() - start
     workflow.estimator.save(cfg.outputs / f"estimator_{dynamics}_{seed}.keras")
     return {"dynamics": dynamics, "seed": seed, "seconds": seconds} | history
@@ -696,7 +704,7 @@ def stage_train(cfg: Config) -> None:
             k: population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
             for k in range(1, cfg.k_max + 1)
         }
-        key_train, key_val = random.split(stream(cfg, "train", TREATMENTS.index(dynamics)))
+        key_train, key_val = random.split(job_key(cfg, "train", TREATMENTS.index(dynamics)))
         start = perf_counter()
         training = simulate_training_set(
             key_train, study.warm.inputs, priors, num_per_k=cfg.simulations_per_k
@@ -757,7 +765,7 @@ def network_keys(
     cfg: Config, dynamics: Dynamics, seed: int, k: int
 ) -> tuple[PRNGKeyArray, PRNGKeyArray]:
     """Return the keys of the posterior draws and of the forecast of one network and context."""
-    keys = random.split(stream(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
+    keys = random.split(job_key(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
     key_network, key = random.split(reduce(random.fold_in, (seed, k), keys[3]))
     return key_network, key
 
@@ -834,7 +842,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
-    keys = random.split(stream(cfg, "checks", TREATMENTS.index(dynamics), k), 6)
+    keys = random.split(job_key(cfg, "checks", TREATMENTS.index(dynamics), k), 6)
     series = np.asarray(
         random.choice(keys[0], study.warm.inputs.shape[-1], (cfg.check_simulations,))
     )
@@ -868,7 +876,9 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     refit = np.asarray(
         forecast(keys[4], model, fit.posterior, jnp.asarray(windows.sales), jnp.asarray(inputs))
     )
-    theta_refit = end_of_window(fit.posterior["u"], fit.posterior["level"], fit.posterior["slope"])
+    theta_refit = move_state_to_window_end(
+        fit.posterior["u"], fit.posterior["level"], fit.posterior["slope"]
+    )
 
     forecasts = pl.concat(
         [
@@ -912,7 +922,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     with np.load(cfg.outputs / f"simulations_{dynamics}.npz") as stored:
         same_k = stored["val_k"] == k
         reference = {name: stored[f"val_{name}"][same_k] for name in ("context", "observed")}
-    real = to_arrays(cold_windows(study, cfg, k)[0])
+    real = panel_to_arrays(cold_windows(study, cfg, k)[0])
     real_context, real_observed = network_inputs(real.sales, real.inputs, k_max=cfg.k_max)
     sets = [{"context": real_context, "observed": real_observed}]
     sets += [
@@ -974,7 +984,7 @@ def stage_amortized(cfg: Config) -> None:
     log_scale = posterior["log_scale"]
     frames = []
     for dynamics in cfg.dynamics:
-        keys = random.split(stream(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
+        keys = random.split(job_key(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
         prior = population_prior(posterior, log_scale, k=0, dynamics=dynamics)
         pooled = population_draws(
             keys[0],
@@ -987,20 +997,22 @@ def stage_amortized(cfg: Config) -> None:
         )
         _, ahead = cold_windows(study, cfg, 0)
         for information in INFORMATION:
-            arrays = to_arrays(ahead[information])
+            arrays = panel_to_arrays(ahead[information])
             run = {"information": information, "dynamics": dynamics, "k": 0, "seed": 0}
-            gaussian = simulate(keys[1], arrays.inputs, prior=prior, num_draws=cfg.forecast_draws)
+            gaussian = simulate_panel(
+                keys[1], arrays.inputs, prior=prior, num_draws=cfg.forecast_draws
+            )
             frames.append(
-                label(
+                label_forecast(
                     quantile_forecast(
                         np.asarray(gaussian["obs"]), arrays.unique_id, arrays.ds, "prior"
                     ),
                     **run,
                 )
             )
-            empirical = simulate(keys[2], arrays.inputs, u=pooled)
+            empirical = simulate_panel(keys[2], arrays.inputs, u=pooled)
             frames.append(
-                label(
+                label_forecast(
                     quantile_forecast(
                         np.asarray(empirical["obs"]),
                         arrays.unique_id,
@@ -1015,7 +1027,7 @@ def stage_amortized(cfg: Config) -> None:
             estimator = load_estimator(cfg, dynamics, seed)
             for k in cfg.contexts:
                 context, ahead = cold_windows(study, cfg, k)
-                arrays = to_arrays(context)
+                arrays = panel_to_arrays(context)
                 network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
                 key_network, key = network_keys(cfg, dynamics, seed, k)
                 theta = sample_posterior(
@@ -1026,10 +1038,10 @@ def stage_amortized(cfg: Config) -> None:
                     seed=integer_seed(key_network),
                 )
                 for information in INFORMATION:
-                    future = to_arrays(ahead[information])
+                    future = panel_to_arrays(ahead[information])
                     draws = forecast_from_draws(key, theta, future.inputs)
                     frames.append(
-                        label(
+                        label_forecast(
                             quantile_forecast(draws, future.unique_id, future.ds, "amortized"),
                             information=information,
                             dynamics=dynamics,
@@ -1112,13 +1124,13 @@ def stage_timing(cfg: Config) -> None:
     estimator = load_estimator(cfg, dynamics, 0)
     context, ahead = cold_windows(study, cfg, k)
     series = context["unique_id"].unique().sort()
-    key_forecast, key_refit, key_network = random.split(stream(cfg, "timing"), 3)
+    key_forecast, key_refit, key_network = random.split(job_key(cfg, "timing"), 3)
     network_seed = integer_seed(key_network)
     timings = {}
     for size in (1, series.len()):
         chosen = series.head(size).to_list()
-        arrays = to_arrays(context.filter(pl.col("unique_id").is_in(chosen)))
-        future = to_arrays(ahead["planned"].filter(pl.col("unique_id").is_in(chosen)))
+        arrays = panel_to_arrays(context.filter(pl.col("unique_id").is_in(chosen)))
+        future = panel_to_arrays(ahead["planned"].filter(pl.col("unique_id").is_in(chosen)))
         network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
         inputs = np.concatenate([arrays.inputs, future.inputs], axis=1)
         seconds = {"amortized": [], "svi": []}
@@ -1185,9 +1197,9 @@ def refit_job(
         prior = population_prior(posterior, log_scale, k=k, dynamics=dynamics)
         prior_name, prior_index = dynamics, TREATMENTS.index(dynamics)
     context, ahead = cold_windows(study, cfg, k)
-    arrays = to_arrays(context)
+    arrays = panel_to_arrays(context)
     model = partial(panel_model, prior=prior)
-    key_fit, key_forecast = random.split(stream(cfg, "refit", prior_index, k, seed))
+    key_fit, key_forecast = random.split(job_key(cfg, "refit", prior_index, k, seed))
     fit = fit_panel(
         key_fit,
         model,
@@ -1199,7 +1211,7 @@ def refit_job(
     )
     frames = []
     for information in INFORMATION:
-        future = to_arrays(ahead[information])
+        future = panel_to_arrays(ahead[information])
         inputs = np.concatenate([arrays.inputs, future.inputs], axis=1)
         draws = np.asarray(
             forecast(
@@ -1212,7 +1224,7 @@ def refit_job(
             )
         )
         frames.append(
-            label(
+            label_forecast(
                 quantile_forecast(
                     draws,
                     future.unique_id,
@@ -1267,7 +1279,8 @@ def stage_nixtla(cfg: Config) -> None:
         else:
             forecasts = statsforecast_quantiles(context, cfg.horizon)
         frames += [
-            label(forecasts, information=information, **common) for information in INFORMATION
+            label_forecast(forecasts, information=information, **common)
+            for information in INFORMATION
         ]
     write_forecasts(cfg, "nixtla", frames)
 
@@ -1293,7 +1306,9 @@ def stage_lightgbm(cfg: Config) -> None:
         context, ahead = cold_windows(study, cfg, k)
         model = fit_lightgbm(warm, warm_ahead[information], k=k, information=information)
         forecasts = lightgbm_quantiles(model, context, ahead[information])
-        frames.append(label(forecasts, information=information, dynamics="none", k=k, seed=0))
+        frames.append(
+            label_forecast(forecasts, information=information, dynamics="none", k=k, seed=0)
+        )
         if model is not None:
             crossed[information][str(k)] = lightgbm_crossed_share(
                 model, context, ahead[information]
@@ -1343,7 +1358,9 @@ def stage_chronos(cfg: Config) -> None:
                     train_ahead=warm_ahead[information],
                 ),
             ]
-            frames += [label(variant, information=information, **common) for variant in variants]
+            frames += [
+                label_forecast(variant, information=information, **common) for variant in variants
+            ]
     write_forecasts(cfg, "chronos", frames)
     write_json(
         cfg.results / "chronos.json",
@@ -1461,7 +1478,7 @@ def stage_counterfactual(cfg: Config) -> None:
     study = load_study(cfg)
     dynamics, k = cfg.dynamics[0], max(cfg.contexts)
     context, ahead = cold_windows(study, cfg, k)
-    arrays = to_arrays(context)
+    arrays = panel_to_arrays(context)
     network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
     key_network, key = network_keys(cfg, dynamics, 0, k)
     theta = sample_posterior(
@@ -1477,7 +1494,7 @@ def stage_counterfactual(cfg: Config) -> None:
     check_scored(cfg, "lightgbm", realized, information="realized", dynamics="none", k=k)
     frames = []
     for scenario, inputs in counterfactual_scenarios(ahead).items():
-        future = to_arrays(inputs)
+        future = panel_to_arrays(inputs)
         draws = forecast_from_draws(key, theta, future.inputs)
         forecast = quantile_forecast(draws, future.unique_id, future.ds, "amortized")
         if scenario == "plan":
@@ -1486,7 +1503,7 @@ def stage_counterfactual(cfg: Config) -> None:
             counterfactual_rows(forecast, scenario, inputs),
             counterfactual_rows(lightgbm_quantiles(model, context, inputs), scenario, inputs),
         ]
-    recorded = to_arrays(ahead["realized"])
+    recorded = panel_to_arrays(ahead["realized"])
     forecast = quantile_forecast(
         forecast_from_draws(key, theta, recorded.inputs),
         recorded.unique_id,
@@ -1648,7 +1665,7 @@ def stage_score(cfg: Config) -> None:
                         "low": comparison.low,
                         "high": comparison.high,
                         "reference_score": comparison.reference,
-                        "verdict": verdict(comparison),
+                        "verdict": comparison_verdict(comparison),
                     }
                 )
     pl.DataFrame(comparisons).write_parquet(cfg.results / "comparisons.parquet")
@@ -1664,7 +1681,7 @@ def stage_score(cfg: Config) -> None:
     study.panel.filter(pl.col("unique_id").is_in(examples.to_list())).write_parquet(
         cfg.results / "example_series.parquet"
     )
-    write_json(cfg.results / "config.json", provenance(cfg) | {"stage_seconds": seconds})
+    write_json(cfg.results / "config.json", stage_provenance(cfg) | {"stage_seconds": seconds})
 
 
 STAGES = {
@@ -1718,7 +1735,7 @@ def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
         )
         raise RuntimeError(msg)
     cfg.results.mkdir(parents=True, exist_ok=True)
-    record = provenance(cfg)
+    record = stage_provenance(cfg)
     start = perf_counter()
     STAGES[stage](cfg)
     seconds = perf_counter() - start

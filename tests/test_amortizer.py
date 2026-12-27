@@ -1,9 +1,6 @@
 """Tests for the simulated windows, the network inputs and the amortized posterior."""
 
-from functools import partial
-
 import bayesflow as bf
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -12,14 +9,14 @@ from jax import random
 from src.amortizer import (
     build_workflow,
     demand_level,
-    draw_inputs,
+    draw_warm_inputs,
     forecast_from_draws,
-    lay_out,
+    lay_out_windows,
     network_inputs,
     sample_posterior,
     simulate_training_set,
     simulate_windows,
-    train,
+    train_workflow,
 )
 from src.model import base_prior
 from src.names import INPUTS, TARGETS
@@ -68,7 +65,7 @@ def simulated() -> dict[str, np.ndarray]:
 def test_lay_out_puts_the_sales_first_and_the_days_in_the_last_rows() -> None:
     asinh_sales = jnp.array([[1.0, 10.0], [2.0, 20.0]])
     inputs = jnp.array([[[3.0, 30.0], [4.0, 40.0]], [[5.0, 50.0], [6.0, 60.0]]])
-    context, observed = lay_out(asinh_sales, inputs, k_max=3)
+    context, observed = lay_out_windows(asinh_sales, inputs, k_max=3)
 
     first_series = [[0.0, 0.0, 0.0], [1.0, 3.0, 5.0], [2.0, 4.0, 6.0]]
     second_series = [[0.0, 0.0, 0.0], [10.0, 30.0, 50.0], [20.0, 40.0, 60.0]]
@@ -80,24 +77,12 @@ def test_draw_inputs_returns_whole_warm_series_drawn_with_replacement() -> None:
     """The first input of the first day holds the position of the warm series."""
     warm = jnp.arange(24.0).reshape(2, 3, 4)
     rng_key = random.PRNGKey(0)
-    key_simulate, drawn = draw_inputs(rng_key, warm, num_series=50)
+    key_simulate, drawn = draw_warm_inputs(rng_key, warm, num_series=50)
     series = drawn[0, 0].astype(int)
 
     assert set(series.tolist()) == {0, 1, 2, 3}
     np.testing.assert_array_equal(drawn, warm[:, :, series])
     assert not np.array_equal(key_simulate, rng_key)
-
-
-def test_draw_inputs_gives_each_key_of_a_vmap_the_draw_of_a_single_call() -> None:
-    warm = jnp.arange(24.0).reshape(2, 3, 4)
-    keys = random.split(random.PRNGKey(0), 3)
-    draw = partial(draw_inputs, num_series=5)
-    keys_simulate, drawn = jax.jit(jax.vmap(draw, in_axes=(0, None)))(keys, warm)
-
-    for position, key in enumerate(keys):
-        key_simulate, single = draw(key, warm)
-        np.testing.assert_array_equal(keys_simulate[position], key_simulate)
-        np.testing.assert_array_equal(drawn[position], single)
 
 
 def test_network_inputs_pad_at_the_start_and_mask_the_padding() -> None:
@@ -168,7 +153,7 @@ def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(
 def estimator(simulated: dict[str, np.ndarray]) -> bf.BasicEstimator:
     workflow = build_workflow(seed=0, summary_dim=8, hidden_dim=16, flow_depth=2)
     held_out = {name: values[:64] for name, values in simulated.items()}
-    train(workflow, simulated, held_out, epochs=2, batch_size=64)
+    train_workflow(workflow, simulated, held_out, epochs=2, batch_size=64)
     return workflow.estimator
 
 

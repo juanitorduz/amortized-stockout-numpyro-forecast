@@ -1,6 +1,7 @@
 """Tests for the features, the panel and its windows."""
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandera.errors
@@ -15,8 +16,9 @@ from src.data import (
     forecast_window,
     hourly_sales_weights,
     inputs_ahead,
+    load_raw_dataset,
+    panel_to_arrays,
     sales_weighted_availability,
-    to_arrays,
 )
 from src.names import FEATURES, INPUTS
 from src.types import Information
@@ -24,6 +26,16 @@ from src.types import Information
 
 def _stock_status(out_of_stock_hours: list[int]) -> list[int]:
     return [int(h in out_of_stock_hours) for h in range(24)]
+
+
+def test_load_raw_rejects_a_downloaded_file_without_a_column_of_the_study(
+    raw: pl.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "train.parquet"
+    monkeypatch.setattr("src.data.hf_hub_download", lambda **_: str(path))
+    raw.drop("discount").write_parquet(path)
+    with pytest.raises(pandera.errors.SchemaError, match="discount"):
+        load_raw_dataset()
 
 
 def test_hourly_sales_weights_are_the_share_of_sales_per_hour() -> None:
@@ -193,7 +205,7 @@ def test_inputs_ahead_planned_without_context_uses_the_default(
 
 
 def test_to_arrays_puts_series_last_and_follows_the_input_order(panel: pl.DataFrame) -> None:
-    arrays = to_arrays(panel)
+    arrays = panel_to_arrays(panel)
     assert arrays.sales.shape == (30, 6)
     assert arrays.inputs.shape == (len(INPUTS), 30, 6)
     series, day = 4, 13
@@ -207,7 +219,7 @@ def test_to_arrays_puts_series_last_and_follows_the_input_order(panel: pl.DataFr
 
 def test_to_arrays_weekday_indicators_start_on_monday() -> None:
     panel = build_panel(make_raw(n_days=14).lazy(), n_series=4, t_train=10, n_cold=1, seed=0)
-    arrays = to_arrays(panel)
+    arrays = panel_to_arrays(panel)
     weekday_block = arrays.inputs[len(INPUTS) - 7 :, :, 0]
     assert weekday_block.sum(axis=0).tolist() == [1.0] * 14
     assert weekday_block.argmax(axis=0).tolist() == [day.weekday() for day in arrays.ds]
@@ -217,4 +229,4 @@ def test_to_arrays_keeps_hidden_sales_as_nan(panel: pl.DataFrame, origin: date) 
     ahead = inputs_ahead(
         context_window(panel, origin, 7), forecast_window(panel, origin, 4), "realized", 1.0
     )
-    assert np.isnan(to_arrays(ahead).sales).all()
+    assert np.isnan(panel_to_arrays(ahead).sales).all()

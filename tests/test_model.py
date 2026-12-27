@@ -12,10 +12,11 @@ from scipy import special, stats
 from src.model import (
     availability_factor,
     base_prior,
-    end_of_window,
+    move_state_to_window_end,
     panel_model,
-    simulate,
-    unpack,
+    simulate_panel,
+    slope_transition,
+    unpack_series_parameters,
 )
 from src.names import COORDINATES, FEATURES, INPUTS
 from src.types import MultivariateNormalPrior
@@ -84,9 +85,9 @@ def test_unpack_maps_each_coordinate_to_its_own_parameter(scale_is_known: bool) 
     u = np.stack([values[name] for name in COORDINATES], axis=-1)
     scale = np.array([2.0, 5.0, 11.0], dtype=np.float32)
     if scale_is_known:
-        theta = unpack(jnp.asarray(u), scale=scale)
+        theta = unpack_series_parameters(jnp.asarray(u), scale=scale)
     else:
-        theta = unpack(jnp.asarray(np.column_stack([np.log(scale), u])))
+        theta = unpack_series_parameters(jnp.asarray(np.column_stack([np.log(scale), u])))
 
     expected = {
         "scale": scale,
@@ -120,7 +121,7 @@ def test_end_of_window_replaces_the_state_by_the_last_day_of_the_paths() -> None
         num_draws, num_days, num_series
     )
     level, slope = 1_000.0 + path, 2_000.0 + path
-    moved = end_of_window(u, level, slope)
+    moved = move_state_to_window_end(u, level, slope)
 
     np.testing.assert_array_equal(moved[..., 1], level[:, -1])
     np.testing.assert_array_equal(moved[..., 2], slope[:, -1])
@@ -201,6 +202,14 @@ def test_the_sales_distribution_follows_the_documented_mean_and_noise() -> None:
     np.testing.assert_allclose(sales.scale, noise, rtol=1e-4)
 
 
+def test_slope_transition_damps_the_slope_of_each_series() -> None:
+    step = slope_transition(
+        jnp.array([1.0, -2.0]), None, damping=jnp.array([0.5, 0.9]), scale=jnp.array([0.1, 0.2])
+    )
+    np.testing.assert_allclose(step.mean, [0.5, -1.8], rtol=1e-6)
+    np.testing.assert_allclose(step.variance, [0.01, 0.04], rtol=1e-6)
+
+
 def test_the_slope_decays_by_its_damping_every_day() -> None:
     """Damping 0.5, a slope of 1 before the window and a slope noise near zero."""
     names = ("log_scale", *COORDINATES)
@@ -209,7 +218,7 @@ def test_the_slope_decays_by_its_damping_every_day() -> None:
     u[..., names.index("logit_slope_damping")] = 0.0
     u[..., names.index("log_slope_scale")] = -30.0
     u[..., names.index("log_drift_scale")] = -30.0
-    draw = simulate(random.PRNGKey(0), _inputs(duration=6, num_series=2), u=u)
+    draw = simulate_panel(random.PRNGKey(0), _inputs(duration=6, num_series=2), u=u)
 
     halved = 0.5 ** np.arange(1, 7)
     np.testing.assert_allclose(draw["slope"][0], np.tile(halved[:, None], (1, 2)), rtol=1e-5)
@@ -251,15 +260,15 @@ def test_simulate_takes_either_a_prior_or_u() -> None:
     prior = base_prior(log_scale=(0.0, 0.1))
     u = np.tile(prior.loc, (2, 2, 1))
     with pytest.raises(ValueError, match="either the prior"):
-        simulate(random.PRNGKey(4), _inputs(3, 2), prior=prior, u=u)
+        simulate_panel(random.PRNGKey(4), _inputs(3, 2), prior=prior, u=u)
     with pytest.raises(ValueError, match="either the prior"):
-        simulate(random.PRNGKey(4), _inputs(3, 2))
+        simulate_panel(random.PRNGKey(4), _inputs(3, 2))
 
 
 def test_simulate_without_u_draws_it_from_the_prior() -> None:
     loc = np.zeros(len(COORDINATES) + 1, dtype=np.float32)
     loc[0], loc[1] = 2.0, 1.0
     prior = MultivariateNormalPrior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
-    draws = simulate(random.PRNGKey(5), _inputs(5, 3), prior=prior, num_draws=7)
+    draws = simulate_panel(random.PRNGKey(5), _inputs(5, 3), prior=prior, num_draws=7)
     assert draws["u"].shape == (7, 3, loc.size)
     np.testing.assert_allclose(draws["u"][..., 0], 2.0, atol=0.01)

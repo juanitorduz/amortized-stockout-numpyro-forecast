@@ -87,7 +87,7 @@ LINKS = {"identity": np.asarray, "log": np.log, "logit": special.logit}
 """The function of each `Link`."""
 
 
-def _unconstrained_normal(
+def unconstrained_normal(
     prior: stats.distributions.rv_frozen,
     link: Link,
     match: Match = "interval",
@@ -97,6 +97,20 @@ def _unconstrained_normal(
     The Normal has the median of ``prior`` on the scale where the model samples
     the coordinate. With ``match="interval"`` it has the width of its central
     90% interval; with ``match="upper"`` it has its 95% quantile.
+
+    Parameters
+    ----------
+    prior
+        A prior of the example, as a frozen ``scipy.stats`` distribution.
+    link
+        The map to the scale where the model samples the coordinate: a key of `LINKS`.
+    match
+        What the Normal shares with ``prior`` besides the median.
+
+    Returns
+    -------
+    tuple
+        The mean and the standard deviation of the Normal.
     """
     low, median, high = LINKS[link](prior.ppf([0.05, 0.5, 0.95]))
     width = (high - low) / 2 if match == "interval" else high - median
@@ -129,21 +143,21 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> MultivariateNorm
         A prior with a diagonal covariance.
     """
     marginals = {
-        Coordinate.LEVEL: _unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
-        Coordinate.SLOPE: _unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
-        Coordinate.LOG_DRIFT_SCALE: _unconstrained_normal(
+        Coordinate.LEVEL: unconstrained_normal(stats.norm(1.0, 0.5), "identity"),
+        Coordinate.SLOPE: unconstrained_normal(stats.norm(0.0, 0.05), "identity"),
+        Coordinate.LOG_DRIFT_SCALE: unconstrained_normal(
             stats.lognorm(s=1.0, scale=np.exp(-3.0)), "log"
         ),
-        Coordinate.LOGIT_SLOPE_DAMPING: _unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
-        Coordinate.LOG_SLOPE_SCALE: _unconstrained_normal(
+        Coordinate.LOGIT_SLOPE_DAMPING: unconstrained_normal(stats.beta(8.0, 2.0), "logit"),
+        Coordinate.LOG_SLOPE_SCALE: unconstrained_normal(
             stats.lognorm(s=1.0, scale=np.exp(-4.0)), "log"
         ),
-        Coordinate.LOG_AVAILABILITY_CURVATURE: _unconstrained_normal(
+        Coordinate.LOG_AVAILABILITY_CURVATURE: unconstrained_normal(
             stats.lognorm(s=0.5, scale=np.exp(1.0)), "log"
         ),
-        Coordinate.LOGIT_FLOOR: _unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
-        Coordinate.LOG_SIGMA: _unconstrained_normal(stats.halfnorm(scale=0.5), "log", "upper"),
-        Coordinate.LOG_NOISE_LOADING: _unconstrained_normal(
+        Coordinate.LOGIT_FLOOR: unconstrained_normal(stats.beta(2.0, 18.0), "logit"),
+        Coordinate.LOG_SIGMA: unconstrained_normal(stats.halfnorm(scale=0.5), "log", "upper"),
+        Coordinate.LOG_NOISE_LOADING: unconstrained_normal(
             stats.halfnorm(scale=0.2), "log", "upper"
         ),
     }
@@ -156,12 +170,25 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> MultivariateNorm
     return MultivariateNormalPrior(loc=loc, scale_tril=np.diag(scale))
 
 
-def _coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
-    """Return the coordinate of ``u`` with the given name in `COORDINATES`."""
+def select_coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
+    """Return the coordinate of ``u`` with the given name.
+
+    Parameters
+    ----------
+    u
+        Vectors in `COORDINATES` order, without the log scale.
+    name
+        A name of `COORDINATES`.
+
+    Returns
+    -------
+    Array
+        The coordinate of each vector, with the batch shape of ``u``.
+    """
     return u[..., COORDINATES.index(name)]
 
 
-def unpack(
+def unpack_series_parameters(
     u: Float[Array, " *batch dim"], scale: Float[Array | np.ndarray, " *batch"] | None = None
 ) -> SeriesParameters:
     """Map the unconstrained vector of each series to its named parameters.
@@ -185,21 +212,23 @@ def unpack(
     effects = COORDINATES.index(EFFECT_COORDINATES[0])
     return SeriesParameters(
         scale=jnp.asarray(scale),
-        level=_coordinate(u, Coordinate.LEVEL),
-        slope=_coordinate(u, Coordinate.SLOPE),
-        drift_scale=POSITIVE(_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
-        slope_damping=UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
-        slope_scale=POSITIVE(_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
-        availability_curvature=POSITIVE(_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)),
-        floor=UNIT_INTERVAL(_coordinate(u, Coordinate.LOGIT_FLOOR)),
-        sigma=POSITIVE(_coordinate(u, Coordinate.LOG_SIGMA)),
-        noise_loading=POSITIVE(_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
+        level=select_coordinate(u, Coordinate.LEVEL),
+        slope=select_coordinate(u, Coordinate.SLOPE),
+        drift_scale=POSITIVE(select_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
+        slope_damping=UNIT_INTERVAL(select_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
+        slope_scale=POSITIVE(select_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
+        availability_curvature=POSITIVE(
+            select_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)
+        ),
+        floor=UNIT_INTERVAL(select_coordinate(u, Coordinate.LOGIT_FLOOR)),
+        sigma=POSITIVE(select_coordinate(u, Coordinate.LOG_SIGMA)),
+        noise_loading=POSITIVE(select_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
         weekly=jnp.asarray(ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
         effects=u[..., effects : effects + len(FEATURES)],
     )
 
 
-def end_of_window(
+def move_state_to_window_end(
     u: Float[np.ndarray, " *batch series dim"],
     level: Float[np.ndarray, " *batch time series"],
     slope: Float[np.ndarray, " *batch time series"],
@@ -256,14 +285,31 @@ def availability_factor(
     return floor + (1.0 - floor) * saturation
 
 
-def _slope_transition(
+def slope_transition(
     carry: Float[Array, " series"],
     _: None,
     *,
     damping: Float[Array, " series"],
     scale: Float[Array, " series"],
 ) -> dist.Distribution:
-    """Distribution of the next slope given the current one (damped AR(1))."""
+    """Distribution of the next slope given the current one (damped AR(1)).
+
+    Parameters
+    ----------
+    carry
+        The slope of the current day.
+    _
+        The row of exogenous inputs that ``markov_series`` passes. There is none.
+    damping
+        The share of the slope that is left after a day.
+    scale
+        The standard deviation of the daily change of the slope.
+
+    Returns
+    -------
+    numpyro.distributions.Distribution
+        A Normal with one batch entry per series.
+    """
     return dist.Normal(damping * carry, scale)
 
 
@@ -298,7 +344,7 @@ def panel_model(
     centered = numpyro.sample(Site.CENTERED_DRIFT, dist.Uniform(0.0, 1.0))
     with numpyro.plate(Plate.SERIES, covariates.shape[-1], dim=-1):
         population = dist.MultivariateNormal(prior.loc, scale_tril=prior.scale_tril)
-        theta = unpack(jnp.asarray(numpyro.sample(Site.U, population)), scale)
+        theta = unpack_series_parameters(jnp.asarray(numpyro.sample(Site.U, population)), scale)
         drift = innovations(
             h,
             Site.DRIFT,
@@ -309,7 +355,7 @@ def panel_model(
         h,
         Site.SLOPE,
         theta.slope,
-        partial(_slope_transition, damping=theta.slope_damping, scale=theta.slope_scale),
+        partial(slope_transition, damping=theta.slope_damping, scale=theta.slope_scale),
     )
     # (duration, series): the level of each day, after that day's drift and slope
     level = theta.level + jnp.cumsum(drift, axis=-2) + jnp.cumsum(slope, axis=-2)
@@ -328,7 +374,7 @@ def panel_model(
     )
 
 
-def simulate(
+def simulate_panel(
     rng_key: PRNGKeyArray,
     covariates: Float[ArrayLike, " inputs duration series"],
     *,

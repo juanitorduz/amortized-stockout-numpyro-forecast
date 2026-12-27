@@ -13,7 +13,7 @@ import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
 from src.data import PLAN_WINDOW, forecast_window
-from src.evaluation import verdict
+from src.evaluation import comparison_verdict
 from src.names import COVARIATES, Method
 from src.types import Comparison
 
@@ -53,7 +53,7 @@ def _write_records(run: ModuleType, cfg: Any) -> None:
     """Write the record of every stage and an empty file per forecasting stage."""
     for stage in run.STAGES:
         run.write_json(
-            cfg.outputs / "stages" / f"{stage}.json", run.provenance(cfg) | {"seconds": 2.5}
+            cfg.outputs / "stages" / f"{stage}.json", run.stage_provenance(cfg) | {"seconds": 2.5}
         )
     for name in run.STAGE_FORECASTS.values():
         path = cfg.outputs / "forecasts" / f"{name}.parquet"
@@ -151,7 +151,7 @@ def test_the_inputs_ahead_of_the_warm_series_hold_the_plan_of_one_week_or_the_re
     assert ahead["realized"].drop("y").equals(recorded.drop("y"))
 
 
-def test_stream_gives_every_job_of_every_origin_its_own_key(run: ModuleType) -> None:
+def test_job_key_gives_every_job_of_every_origin_its_own_key(run: ModuleType) -> None:
     jobs = [
         ("refit", 0, 3, 0),
         ("refit", 0, 3, 1),
@@ -161,7 +161,7 @@ def test_stream_gives_every_job_of_every_origin_its_own_key(run: ModuleType) -> 
         ("train", 0),
         ("amortized", 0),
     ]
-    keys = [run.stream(cfg, *job) for cfg in run.CONFIGS.values() for job in jobs]
+    keys = [run.job_key(cfg, *job) for cfg in run.CONFIGS.values() for job in jobs]
     assert len({tuple(np.asarray(key).tolist()) for key in keys}) == len(keys)
     assert len({run.integer_seed(key) for key in keys}) == len(keys)
 
@@ -227,12 +227,12 @@ def test_the_commit_is_marked_when_the_code_differs_from_it(
     (tmp_path / "tests").mkdir()
     (tmp_path / "src" / "module.py").write_text("first\n")
     (tmp_path / "tests" / "test_module.py").write_text("first\n")
-    run.git("init", "--quiet", root=tmp_path)
-    run.git("add", ".", root=tmp_path)
-    run.git(
+    run.run_git("init", "--quiet", root=tmp_path)
+    run.run_git("add", ".", root=tmp_path)
+    run.run_git(
         *identity, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "first", root=tmp_path
     )
-    commit = run.git("log", "-1", "--format=%H", root=tmp_path)
+    commit = run.run_git("log", "-1", "--format=%H", root=tmp_path)
 
     assert run.current_commit(tmp_path) == commit
     (tmp_path / "tests" / "test_module.py").write_text("second\n")
@@ -291,7 +291,7 @@ def test_score_refuses_a_stage_of_another_commit_or_configuration(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run, "current_commit", lambda: "first")
     _write_records(run, cfg)
-    record = run.provenance(cfg) | {"seconds": 1.0} | changed
+    record = run.stage_provenance(cfg) | {"seconds": 1.0} | changed
     run.write_json(cfg.outputs / "stages" / "warm.json", record)
     with pytest.raises(RuntimeError, match=r"\['warm'\] ran at another commit or configuration"):
         run.stage_seconds(cfg)
@@ -413,7 +413,9 @@ def test_the_comparisons_cover_every_context_and_reference(results: Path) -> Non
     comparisons = pl.read_parquet(results / "comparisons.parquet")
     columns = ["difference", "low", "high", "reference_score"]
     stored = [Comparison(*row) for row in comparisons.select(columns).iter_rows()]
-    assert comparisons["verdict"].to_list() == [verdict(comparison) for comparison in stored]
+    assert comparisons["verdict"].to_list() == [
+        comparison_verdict(comparison) for comparison in stored
+    ]
     assert set(comparisons["k"]) == {"all", "3", "7"}
     refit = comparisons.filter(pl.col("method") == "svi (population prior)")
     assert set(refit["reference"]) == {"svi (base prior)"}

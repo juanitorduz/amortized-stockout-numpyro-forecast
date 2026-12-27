@@ -7,7 +7,7 @@ import pytest
 from jax import random
 
 from src.inference import fit_panel, pooled_parameters, population_draws, population_prior
-from src.model import base_prior, panel_model, simulate
+from src.model import base_prior, panel_model, simulate_panel
 from src.names import COORDINATES, DYNAMICS, INPUTS
 from src.types import MultivariateNormalPrior
 
@@ -159,7 +159,7 @@ def _quiet_series_prior() -> MultivariateNormalPrior:
 def test_fit_panel_recovers_the_level_of_each_simulated_series() -> None:
     duration, num_series = 28, 6
     inputs = _weekday_inputs(duration, num_series)
-    draw = simulate(random.PRNGKey(0), inputs, prior=_quiet_series_prior())
+    draw = simulate_panel(random.PRNGKey(0), inputs, prior=_quiet_series_prior())
     sales = np.asarray(draw["obs"][0])
     scale = np.exp(np.asarray(draw["u"][0, :, 0]))
 

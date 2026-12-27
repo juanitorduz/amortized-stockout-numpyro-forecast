@@ -1,7 +1,6 @@
 """Shared fixtures: small generated frames in the layout of the real data, and the pipeline."""
 
-import importlib.util
-import sys
+import importlib
 from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -16,9 +15,6 @@ from src.data import HOURS_PER_DAY, build_panel
 
 FIRST_DAY = date(2024, 4, 15)
 """First date of the generated frames; the launch date falls on day 12."""
-
-SCRIPT = Path(__file__).parents[1] / "scripts" / "run.py"
-"""The pipeline script, which the pipeline tests load as a module."""
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -101,13 +97,7 @@ def origin() -> date:
 @pytest.fixture(scope="session")
 def run() -> ModuleType:
     """The module of ``scripts/run.py``."""
-    spec = importlib.util.spec_from_file_location("run", SCRIPT)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["run"] = module
-    spec.loader.exec_module(module)
-    return module
+    return importlib.import_module("run")
 
 
 class EchoPipeline:
@@ -222,7 +212,7 @@ def run_small_study(
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(directory)
-        patch.setattr(run, "load_raw", raw.lazy)
+        patch.setattr(run, "load_raw_dataset", raw.lazy)
         patch.setattr(run, "load_chronos", EchoPipeline)
         patch.setattr(run, "current_commit", lambda: "test")
         patch.setattr(run, "JAX_WORKERS", 1)
