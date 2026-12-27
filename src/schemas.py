@@ -90,7 +90,18 @@ class ForecastSchema(pa.DataFrameModel):
     @pa.dataframe_check(error="quantile forecasts must not cross")
     @classmethod
     def quantiles_do_not_cross(cls, data: pa.PolarsData) -> pl.LazyFrame:
-        """Check that no quantile of a row lies above the one of the next level."""
+        """Check that no quantile of a row lies above the one of the next level.
+
+        Parameters
+        ----------
+        data
+            The forecast that pandera validates.
+
+        Returns
+        -------
+        polars.LazyFrame
+            One boolean per row, true where the quantiles are in order.
+        """
         return data.lazyframe.select(
             pl.all_horizontal(
                 pl.col(low) <= pl.col(high) for low, high in pairwise(QUANTILE_COLUMNS)

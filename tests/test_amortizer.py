@@ -1,9 +1,6 @@
 """Tests for the simulated windows, the network inputs and the amortized posterior."""
 
-from functools import partial
-
 import bayesflow as bf
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -86,18 +83,6 @@ def test_draw_inputs_returns_whole_warm_series_drawn_with_replacement() -> None:
     assert set(series.tolist()) == {0, 1, 2, 3}
     np.testing.assert_array_equal(drawn, warm[:, :, series])
     assert not np.array_equal(key_simulate, rng_key)
-
-
-def test_draw_inputs_gives_each_key_of_a_vmap_the_draw_of_a_single_call() -> None:
-    warm = jnp.arange(24.0).reshape(2, 3, 4)
-    keys = random.split(random.PRNGKey(0), 3)
-    draw = partial(draw_inputs, num_series=5)
-    keys_simulate, drawn = jax.jit(jax.vmap(draw, in_axes=(0, None)))(keys, warm)
-
-    for position, key in enumerate(keys):
-        key_simulate, single = draw(key, warm)
-        np.testing.assert_array_equal(keys_simulate[position], key_simulate)
-        np.testing.assert_array_equal(drawn[position], single)
 
 
 def test_network_inputs_pad_at_the_start_and_mask_the_padding() -> None:

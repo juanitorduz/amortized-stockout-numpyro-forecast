@@ -66,25 +66,74 @@ MIN_CONTEXT_SEASONAL = 14
 """Fewest context days of a model with a weekly season."""
 
 
-def _empty_forecast() -> pl.DataFrame:
+def empty_forecast() -> pl.DataFrame:
+    """Return a forecast without rows, for a window from which a method cannot forecast.
+
+    Returns
+    -------
+    polars.DataFrame
+        The columns and dtypes of `src.schemas.ForecastSchema` and no rows, so
+        it can be stacked with any forecast.
+    """
     schema = {Column.UNIQUE_ID: pl.String, Column.DS: pl.Date, Column.METHOD: pl.String}
     return pl.DataFrame(schema={**schema, **dict.fromkeys(QUANTILE_COLUMNS, pl.Float64)})
 
 
-def _check_ahead(ahead: pl.DataFrame) -> None:
+def check_ahead(ahead: pl.DataFrame) -> None:
+    """Check that the inputs of the forecast days come without the sales of those days.
+
+    Parameters
+    ----------
+    ahead
+        The inputs of the forecast days (`src.data.inputs_ahead`).
+
+    Raises
+    ------
+    ValueError
+        If one row of ``ahead`` holds sales.
+    """
     if ahead[Column.Y].null_count() != ahead.height:
         msg = "ahead must not hold sales: pass the frame of src.data.inputs_ahead"
         raise ValueError(msg)
 
 
-def _check_same_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
+def check_same_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
+    """Check that the inputs ahead cover the warm series and no other series.
+
+    Parameters
+    ----------
+    train
+        The history of the warm series.
+    ahead
+        The inputs of the forecast days of the warm series.
+
+    Raises
+    ------
+    ValueError
+        If a series is in one of the two frames only.
+    """
     if set(train[Column.UNIQUE_ID].unique()) != set(ahead[Column.UNIQUE_ID].unique()):
         msg = "the inputs ahead of the warm series must cover the series of train, and no other"
         raise ValueError(msg)
 
 
-def _quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
-    """Clip the quantile columns at zero, sort them within each row and label the method."""
+def quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
+    """Clip the quantile columns at zero, sort them within each row and label the method.
+
+    Parameters
+    ----------
+    frame
+        One row per series and forecast day, with ``unique_id``, ``ds`` and the
+        `src.names.QUANTILE_COLUMNS` as a model returned them.
+    method
+        The label of the method.
+
+    Returns
+    -------
+    polars.DataFrame
+        The rows of ``frame`` in their order, with the columns of
+        `src.schemas.ForecastSchema`.
+    """
     clipped = [pl.col(name).cast(pl.Float64).clip(lower_bound=0.0) for name in QUANTILE_COLUMNS]
     ordered = pl.concat_list(clipped).list.sort()
     return frame.select(
@@ -95,16 +144,45 @@ def _quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
     )
 
 
-def _validated(frame: pl.DataFrame) -> pl.DataFrame:
+def validated(frame: pl.DataFrame) -> pl.DataFrame:
+    """Sort a forecast by method, series and day and validate it.
+
+    Parameters
+    ----------
+    frame
+        A forecast with the columns of `src.schemas.ForecastSchema`.
+
+    Returns
+    -------
+    polars.DataFrame
+        The sorted forecast.
+
+    Raises
+    ------
+    pandera.errors.SchemaError
+        If the forecast breaks the schema, for example with quantiles that cross.
+    """
     return ForecastSchema.validate(frame.sort(Column.METHOD, Column.UNIQUE_ID, Column.DS))
 
 
-def _interval_column(model: str, quantile: float) -> str:
+def interval_column(model: str, quantile: float) -> str:
     """Name the statsforecast column that holds a quantile level.
 
     The lower bound of the central interval of level ``L`` percent is the
     quantile ``(1 - L / 100) / 2``, the upper bound is ``(1 + L / 100) / 2``,
     and the point forecast stands for the median.
+
+    Parameters
+    ----------
+    model
+        The name of the model, which is the column of its point forecast.
+    quantile
+        A level of `src.names.QUANTILES`.
+
+    Returns
+    -------
+    str
+        The column name, for example ``"Naive-lo-90"`` for the 5% quantile.
     """
     if quantile == HALF:
         return model
@@ -112,8 +190,21 @@ def _interval_column(model: str, quantile: float) -> str:
     return f"{model}-{side}-{round(abs(200 * quantile - 100))}"
 
 
-def _local_models(k: int) -> dict[str, Any]:
-    """Return the statsforecast models that give a predictive distribution from ``k`` days."""
+def local_models(k: int) -> dict[str, Any]:
+    """Return the statsforecast models that give a predictive distribution from ``k`` days.
+
+    Parameters
+    ----------
+    k
+        Number of context days.
+
+    Returns
+    -------
+    dict
+        The models by name, as `statsforecast_quantiles()` lists them. The
+        season of ``AutoETS`` and ``AutoTheta`` is a week from 14 days on, and
+        they have none before. The dictionary is empty for ``k < 3``.
+    """
     from statsforecast.models import AutoETS, AutoTheta, HistoricAverage, Naive, SeasonalNaive
 
     models: dict[str, Any] = {}
@@ -179,15 +270,15 @@ def statsforecast_quantiles(
     from statsforecast import StatsForecast
 
     history = context.select(Column.UNIQUE_ID, Column.DS, Column.Y)
-    frames = [_empty_forecast()]
-    for name, model in _local_models(context[Column.DS].n_unique()).items():
+    frames = [empty_forecast()]
+    for name, model in local_models(context[Column.DS].n_unique()).items():
         forecaster = StatsForecast(models=[model], freq="1d", n_jobs=n_jobs)
         raw = cast("pl.DataFrame", forecaster.forecast(df=history, h=horizon, level=list(LEVELS)))
         quantiles = raw.select(
             Column.UNIQUE_ID,
             Column.DS,
             *[
-                pl.col(_interval_column(name, quantile)).alias(column)
+                pl.col(interval_column(name, quantile)).alias(column)
                 for quantile, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True)
             ],
         )
@@ -204,11 +295,11 @@ def statsforecast_quantiles(
         if not (quantiles[QUANTILE_COLUMNS[-1]] > quantiles[QUANTILE_COLUMNS[0]]).any():
             msg = f"{name} returned no interval with a width from {days} context days"
             raise ValueError(msg)
-        frames.append(_quantile_frame(quantiles, name))
-    return _validated(pl.concat(frames))
+        frames.append(quantile_frame(quantiles, name))
+    return validated(pl.concat(frames))
 
 
-def _with_inputs(
+def with_inputs(
     frame: pl.DataFrame, horizon: int, k: int, plan_days: int | None = None
 ) -> pl.DataFrame:
     """Give each row the inputs of the days from its own on, and the availability before it.
@@ -227,6 +318,25 @@ def _with_inputs(
     to ``min(k, MAX_LAG)``, and ``availability_mean`` is its mean over the
     ``min(k, MAX_ROLLING_WINDOW)`` days before ``t``, or over the days there
     are. Both are null where no day before ``t`` is in ``frame``.
+
+    Parameters
+    ----------
+    frame
+        One row per series and day in the `src.schemas.PanelSchema` layout.
+    horizon
+        Number of lead columns per input.
+    k
+        Number of context days.
+    plan_days
+        Number of days of the planned availability. ``None`` keeps the
+        availability of each day as its lead.
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per row of ``frame``, sorted by series and day, with
+        ``unique_id``, ``ds``, ``y``, the leads and the columns of the past
+        availability.
     """
     availability = pl.col(Input.AVAILABILITY)
     leads = {
@@ -303,8 +413,8 @@ def lightgbm_rows(
         If ``ahead`` holds sales, does not cover the series of ``train``, or
         starts on or before the last day of ``train``.
     """
-    _check_ahead(ahead)
-    _check_same_series(train, ahead)
+    check_ahead(ahead)
+    check_same_series(train, ahead)
     origin = ahead.select(pl.col(Column.DS).min()).item()
     if train.select(pl.col(Column.DS).max()).item() >= origin:
         msg = "train must end before the first day of ahead"
@@ -312,7 +422,7 @@ def lightgbm_rows(
     columns = [Column.UNIQUE_ID, Column.DS, Column.Y, *COVARIATES]
     days = pl.concat([train.select(columns), ahead.select(columns)])
     plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
-    return _with_inputs(days, ahead[Column.DS].n_unique(), k, plan_days).filter(
+    return with_inputs(days, ahead[Column.DS].n_unique(), k, plan_days).filter(
         pl.col(Column.DS) < origin
     )
 
@@ -431,9 +541,33 @@ def fit_lightgbm(
     return LightGBMFit(forecaster=forecaster, context_days=k)
 
 
-def _lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame) -> pl.DataFrame:
-    """Predict the quantile columns as the models give them: neither clipped nor sorted."""
-    _check_ahead(ahead)
+def lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame) -> pl.DataFrame:
+    """Predict the quantile columns as the models give them: neither clipped nor sorted.
+
+    Parameters
+    ----------
+    model
+        The fitted model of `fit_lightgbm()`.
+    context
+        The context windows of the series to forecast, ending the day before
+        the origin.
+    ahead
+        The inputs of the forecast days of the same series
+        (`src.data.inputs_ahead`).
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per series and forecast day with ``unique_id``, ``ds`` and the
+        `src.names.QUANTILE_COLUMNS`.
+
+    Raises
+    ------
+    ValueError
+        If ``ahead`` holds sales, or if the number of context days or of
+        forecast days differs from the one the model was fitted for.
+    """
+    check_ahead(ahead)
     k, horizon = context[Column.DS].n_unique(), ahead[Column.DS].n_unique()
     fitted = (model.context_days, model.forecaster.ts.max_horizon)
     if (k, horizon) != fitted:
@@ -443,7 +577,7 @@ def _lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame
         )
         raise ValueError(msg)
     origin = ahead.select(pl.col(Column.DS).min()).item()
-    cold = _with_inputs(pl.concat([context, ahead]), horizon, k)
+    cold = with_inputs(pl.concat([context, ahead]), horizon, k)
     return model.forecaster.predict(
         h=horizon,
         new_df=cold.filter(pl.col(Column.DS) < origin),
@@ -485,10 +619,10 @@ def lightgbm_quantiles(
         If ``ahead`` holds sales, or if the number of context days or of
         forecast days differs from the one the model was fitted for.
     """
-    _check_ahead(ahead)
+    check_ahead(ahead)
     if model is None or context.height == 0:
-        return _empty_forecast()
-    return _validated(_quantile_frame(_lightgbm_raw(model, context, ahead), Method.LIGHTGBM))
+        return empty_forecast()
+    return validated(quantile_frame(lightgbm_raw(model, context, ahead), Method.LIGHTGBM))
 
 
 def lightgbm_crossed_share(
@@ -519,7 +653,7 @@ def lightgbm_crossed_share(
         If ``ahead`` holds sales, or if the number of context days or of
         forecast days differs from the one the model was fitted for.
     """
-    raw = _lightgbm_raw(model, context, ahead)
+    raw = lightgbm_raw(model, context, ahead)
     crossed = pl.any_horizontal(
         [pl.col(low) > pl.col(high) for low, high in pairwise(QUANTILE_COLUMNS)]
     )
@@ -543,12 +677,25 @@ def load_chronos() -> Any:
     )
 
 
-def _interleave(cold: pl.DataFrame, warm: pl.DataFrame) -> pl.DataFrame:
+def interleave(cold: pl.DataFrame, warm: pl.DataFrame) -> pl.DataFrame:
     """Stack two sets of series with the series of the first spread evenly among the second.
 
     Chronos-2 fills its batches in the order of the series and shares
     information within a batch only. Spreading the cold series puts warm series
     in every batch that holds a cold one.
+
+    Parameters
+    ----------
+    cold
+        The rows of the series to spread.
+    warm
+        The rows of the other series, with the same columns.
+
+    Returns
+    -------
+    polars.DataFrame
+        The rows of both frames. The rows of a series are adjacent and in the
+        order of their days.
     """
     position = (pl.col(Column.UNIQUE_ID).rank("dense") - 1) / pl.col(Column.UNIQUE_ID).n_unique()
     blocks = [
@@ -635,7 +782,7 @@ def chronos_quantiles(
         ``train``, or if it does not cover the series of ``train`` on the
         dates of ``ahead``.
     """
-    _check_ahead(ahead)
+    check_ahead(ahead)
     if train is not None and not covariates:
         msg = "train requires covariates=True"
         raise ValueError(msg)
@@ -643,7 +790,7 @@ def chronos_quantiles(
         msg = "train_ahead requires train"
         raise ValueError(msg)
     if context.height == 0:
-        return _empty_forecast()
+        return empty_forecast()
     columns = COVARIATES if covariates else ()
     past = context.select(Column.UNIQUE_ID, Column.DS, Column.Y, *columns)
     future = ahead.select(Column.UNIQUE_ID, Column.DS, *columns)
@@ -658,14 +805,14 @@ def chronos_quantiles(
             )
             method = Method.CHRONOS_REPEATED
         else:
-            _check_ahead(train_ahead)
-            _check_same_series(warm, train_ahead)
+            check_ahead(train_ahead)
+            check_same_series(warm, train_ahead)
             if not train_ahead[Column.DS].unique().sort().equals(ahead[Column.DS].unique().sort()):
                 msg = "train_ahead must hold the dates of ahead"
                 raise ValueError(msg)
             warm_future = train_ahead
             method = Method.CHRONOS_AHEAD
-        past = _interleave(past, warm.select(past.columns))
+        past = interleave(past, warm.select(past.columns))
         future = pl.concat([future, warm_future.select(future.columns)])
     raw = pipeline.predict_df(
         past.to_pandas(),
@@ -683,7 +830,7 @@ def chronos_quantiles(
         context.select(Column.UNIQUE_ID).unique(), on=Column.UNIQUE_ID
     )
     renamed = forecast.rename(dict(zip(map(str, QUANTILES), QUANTILE_COLUMNS, strict=True)))
-    return _validated(_quantile_frame(renamed, method))
+    return validated(quantile_frame(renamed, method))
 
 
 def population_quantiles(
@@ -717,7 +864,7 @@ def population_quantiles(
     ValueError
         If ``ahead`` holds sales.
     """
-    _check_ahead(ahead)
+    check_ahead(ahead)
     origin = pl.lit(ahead.select(pl.col(Column.DS).min()).item())
     weekday = pl.col(Column.DS).dt.weekday().alias("weekday")
     recent = train.filter(
@@ -728,4 +875,4 @@ def population_quantiles(
         for quantile, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True)
     )
     forecast = ahead.select(Column.UNIQUE_ID, Column.DS, weekday).join(by_weekday, on="weekday")
-    return _validated(_quantile_frame(forecast, Method.POPULATION))
+    return validated(quantile_frame(forecast, Method.POPULATION))

@@ -15,6 +15,7 @@ from src.model import (
     end_of_window,
     panel_model,
     simulate,
+    slope_transition,
     unpack,
 )
 from src.names import COORDINATES, FEATURES, INPUTS
@@ -199,6 +200,14 @@ def test_the_sales_distribution_follows_the_documented_mean_and_noise() -> None:
     noise = scale * (factor * (sigma + loading * np.log1p(np.exp(level))) + 0.02)
     np.testing.assert_allclose(sales.loc, mean, rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(sales.scale, noise, rtol=1e-4)
+
+
+def test_slope_transition_damps_the_slope_of_each_series() -> None:
+    step = slope_transition(
+        jnp.array([1.0, -2.0]), None, damping=jnp.array([0.5, 0.9]), scale=jnp.array([0.1, 0.2])
+    )
+    np.testing.assert_allclose(step.mean, [0.5, -1.8], rtol=1e-6)
+    np.testing.assert_allclose(step.variance, [0.01, 0.04], rtol=1e-6)
 
 
 def test_the_slope_decays_by_its_damping_every_day() -> None:

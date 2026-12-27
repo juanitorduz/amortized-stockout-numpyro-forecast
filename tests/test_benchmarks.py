@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pandera.errors
 import polars as pl
 import pytest
 from conftest import FIRST_DAY
@@ -15,14 +16,20 @@ from scipy.stats import norm
 
 from src.benchmarks import (
     MAX_LAG,
-    _with_inputs,
+    check_ahead,
+    check_same_series,
     chronos_quantiles,
     fit_lightgbm,
+    interleave,
     lightgbm_crossed_share,
     lightgbm_quantiles,
+    lightgbm_raw,
     lightgbm_rows,
+    local_models,
     population_quantiles,
     statsforecast_quantiles,
+    validated,
+    with_inputs,
 )
 from src.data import (
     PLAN_WINDOW,
@@ -134,6 +141,36 @@ class StubPipeline:
         for level in quantile_levels:
             result[str(level)] = np.float32(self.quantile_value(level))
         return result
+
+
+def test_check_ahead_rejects_a_single_known_sale() -> None:
+    check_ahead(pl.DataFrame({"y": [None, None]}, schema={"y": pl.Float64}))
+    with pytest.raises(ValueError, match="must not hold sales"):
+        check_ahead(pl.DataFrame({"y": [None, 3.0]}))
+
+
+def test_check_same_series_rejects_an_additional_series() -> None:
+    train = pl.DataFrame({"unique_id": ["a", "a", "b"]})
+    check_same_series(train, pl.DataFrame({"unique_id": ["b", "a"]}))
+    with pytest.raises(ValueError, match="must cover the series of train, and no other"):
+        check_same_series(train, pl.DataFrame({"unique_id": ["a", "b", "c"]}))
+
+
+def test_validated_sorts_the_rows_and_rejects_crossing_quantiles() -> None:
+    rows = pl.DataFrame({"unique_id": ["b", "a"], "ds": FIRST_DAY, "method": "m"})
+    forecast = rows.with_columns(
+        pl.lit(level).alias(f"q{100 * level:02.0f}") for level in QUANTILES
+    )
+    assert validated(forecast)["unique_id"].to_list() == ["a", "b"]
+    with pytest.raises(pandera.errors.SchemaError):
+        validated(forecast.with_columns(q05=pl.lit(99.0)))
+
+
+@pytest.mark.parametrize(("k", "season_length"), [(13, 1), (14, 7)])
+def test_local_models_have_a_weekly_season_from_two_weeks_on(k: int, season_length: int) -> None:
+    models = local_models(k)
+    assert models["AutoETS"].season_length == season_length
+    assert models["AutoTheta"].season_length == season_length
 
 
 @pytest.mark.parametrize(
@@ -259,8 +296,8 @@ def test_lightgbm_forecast_reads_the_availability_of_the_context(
 def test_planned_training_rows_read_the_mean_availability_of_the_days_before() -> None:
     availability = np.array([[1.0, 0.5, 0.0, 1.0, 0.5, 1.0]])
     panel = _make_panel(np.ones((1, 6)), availability, n_cold=0)
-    planned = _with_inputs(panel, horizon=2, k=2, plan_days=2)
-    recorded = _with_inputs(panel, horizon=2, k=2)
+    planned = with_inputs(panel, horizon=2, k=2, plan_days=2)
+    recorded = with_inputs(panel, horizon=2, k=2)
 
     for column in ("availability_lead0", "availability_lead1"):
         assert planned[column].to_list() == [None, 1.0, 0.75, 0.25, 0.5, 0.75]
@@ -401,6 +438,15 @@ def test_lightgbm_fitted_for_a_context_shorter_than_a_week_forecasts_from_it() -
 
     assert forecast.select("unique_id", "ds").equals(observed.select("unique_id", "ds"))
     np.testing.assert_allclose(forecast["q50"].to_numpy(), observed["y"].to_numpy(), rtol=0.25)
+
+
+def test_lightgbm_raw_rejects_a_horizon_the_model_was_not_fitted_for(
+    panel: pl.DataFrame, origin: date
+) -> None:
+    _, context, ahead = _windows(panel, origin, 3, 2)
+    model = LightGBMFit(forecaster=StubForecaster(ahead, horizon=5), context_days=3)
+    with pytest.raises(ValueError, match="3 context days and 5 forecast days, got 3 and 2"):
+        lightgbm_raw(model, context, ahead)
 
 
 @pytest.mark.parametrize("fitted_for", [0, 7])
@@ -552,6 +598,20 @@ def test_chronos_rejects_inputs_ahead_that_do_not_match_the_warm_series(
         predict(train=train, train_ahead=one_day_less)
     with pytest.raises(ValueError, match="train_ahead requires train"):
         predict(train_ahead=warm_ahead)
+
+
+def test_interleave_spreads_the_cold_series_and_sorts_the_days_of_each_series() -> None:
+    days = [FIRST_DAY, FIRST_DAY + timedelta(days=1)]
+    cold = pl.DataFrame({"unique_id": ["c0", "c0", "c1", "c1"], "ds": days[::-1] * 2})
+    warm = pl.DataFrame(
+        {"unique_id": [f"w{i}" for i in range(4) for _ in range(2)], "ds": days[::-1] * 4}
+    )
+    stacked = interleave(cold, warm)
+
+    order = stacked["unique_id"].unique(maintain_order=True).to_list()
+    assert order == ["c0", "w0", "w1", "c1", "w2", "w3"]
+    assert stacked["unique_id"].to_list() == [name for name in order for _ in range(2)]
+    assert stacked["ds"].to_list() == days * 6
 
 
 def test_chronos_cross_learning_puts_warm_series_between_the_cold_ones(

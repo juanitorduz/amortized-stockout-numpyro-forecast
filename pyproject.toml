@@ -24,6 +24,7 @@ dependencies = [
     "numpyro_forecast[optax] @ git+https://github.com/juanitorduz/numpyro_forecast@eba8bcc0a993210c3fe6e2fef8b29aa95be3062a",
     "pandera[polars]>=0.26",
     "polars>=1.0",
+    "pyprojroot>=0.3",
     "scipy>=1.15",
     "utilsforecast>=0.2.12",
 ]
@@ -129,6 +130,7 @@ max-line-length = 120
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "network: needs to download model weights or data (runs only with --network)",

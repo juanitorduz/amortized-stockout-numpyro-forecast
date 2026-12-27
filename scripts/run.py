@@ -47,6 +47,7 @@ from jax import random
 from jaxtyping import Float, PRNGKeyArray
 from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
+from paths import ROOT
 
 from src.amortizer import (
     build_workflow,
@@ -108,9 +109,6 @@ RECORDED_AVAILABILITY = "recorded availability"
 
 JAX_WORKERS = 3
 """Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
-
-REPOSITORY = Path(__file__).resolve().parents[1]
-"""Root of the repository, where git is asked for the commit of the code."""
 
 STAGE_FORECASTS = {
     "amortized": "amortized",
@@ -244,7 +242,7 @@ def write_json(path: Path, content: dict) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n")
 
 
-def git(*arguments: str, root: Path = REPOSITORY) -> str:
+def git(*arguments: str, root: Path = ROOT) -> str:
     """Run a git command in a repository and return its output."""
     return subprocess.run(  # noqa: S603
         ["git", "-C", str(root), *arguments],  # noqa: S607
@@ -254,7 +252,7 @@ def git(*arguments: str, root: Path = REPOSITORY) -> str:
     ).stdout.strip()
 
 
-def current_commit(root: Path = REPOSITORY) -> str:
+def current_commit(root: Path = ROOT) -> str:
     """Return the last commit that changed the code, marked when the code differs from it.
 
     The code is the package, the scripts and the locked dependencies. A commit

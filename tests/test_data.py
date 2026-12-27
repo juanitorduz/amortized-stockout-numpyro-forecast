@@ -1,6 +1,7 @@
 """Tests for the features, the panel and its windows."""
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandera.errors
@@ -15,6 +16,7 @@ from src.data import (
     forecast_window,
     hourly_sales_weights,
     inputs_ahead,
+    load_raw,
     sales_weighted_availability,
     to_arrays,
 )
@@ -24,6 +26,16 @@ from src.types import Information
 
 def _stock_status(out_of_stock_hours: list[int]) -> list[int]:
     return [int(h in out_of_stock_hours) for h in range(24)]
+
+
+def test_load_raw_rejects_a_downloaded_file_without_a_column_of_the_study(
+    raw: pl.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "train.parquet"
+    monkeypatch.setattr("src.data.hf_hub_download", lambda **_: str(path))
+    raw.drop("discount").write_parquet(path)
+    with pytest.raises(pandera.errors.SchemaError, match="discount"):
+        load_raw()
 
 
 def test_hourly_sales_weights_are_the_share_of_sales_per_hour() -> None:
