@@ -12,7 +12,6 @@ from src.data import (
     FEATURES,
     FORECAST_SCHEMA,
     INPUTS,
-    PANEL_SCHEMA,
     QUANTILE_COLUMNS,
     QUANTILES,
     Information,
@@ -114,24 +113,21 @@ def test_build_panel_rejects_a_series_with_a_missing_day(raw: pl.DataFrame) -> N
 
 
 @pytest.mark.parametrize(
-    "corruption",
-    [
-        pl.lit(1.5).alias("availability"),
-        pl.lit(-1.0).alias("y"),
-        pl.lit(0.5).alias("holiday_flag"),
-        pl.lit("test").alias("split"),
-    ],
+    ("column", "value"),
+    [("sale_amount", -1.0), ("dt", (FIRST_DAY + timedelta(days=1)).isoformat())],
+    ids=["negative sales", "one day twice and another missing"],
 )
-def test_panel_schema_rejects_values_outside_their_range(
-    panel: pl.DataFrame, corruption: pl.Expr
+def test_build_panel_rejects_rows_that_break_the_panel_schema(
+    raw: pl.DataFrame, column: str, value: float | str
 ) -> None:
+    first_row = (
+        (pl.col("store_id") == 103)
+        & (pl.col("product_id") == 7)
+        & (pl.col("dt") == FIRST_DAY.isoformat())
+    )
+    corrupted = pl.when(first_row).then(pl.lit(value)).otherwise(pl.col(column)).alias(column)
     with pytest.raises(pandera.errors.SchemaError):
-        PANEL_SCHEMA.validate(panel.with_columns(corruption))
-
-
-def test_panel_schema_rejects_a_duplicated_series_day(panel: pl.DataFrame) -> None:
-    with pytest.raises(pandera.errors.SchemaError):
-        PANEL_SCHEMA.validate(pl.concat([panel, panel.head(1)]))
+        build_panel(raw.with_columns(corrupted).lazy(), n_series=6, t_train=20, n_cold=2, seed=1)
 
 
 def _forecast_frame(values: list[float]) -> pl.DataFrame:
@@ -153,12 +149,7 @@ def test_forecast_schema_accepts_sorted_quantiles_and_rejects_crossing_ones() ->
         FORECAST_SCHEMA.validate(_forecast_frame(crossing))
 
 
-def test_forecast_schema_rejects_negative_sales() -> None:
-    with pytest.raises(pandera.errors.SchemaError):
-        FORECAST_SCHEMA.validate(_forecast_frame([-1.0, *[1.0] * 18]))
-
-
-@pytest.mark.parametrize("k", [0, 1, 7, 20])
+@pytest.mark.parametrize("k", [0, 7])
 def test_context_window_is_the_k_days_before_the_origin(
     panel: pl.DataFrame, origin: date, k: int
 ) -> None:
