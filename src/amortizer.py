@@ -16,21 +16,25 @@ The pieces:
 
 - `simulate_windows()` draws parameters and a sales window from the model with
   NumPyro's ``Predictive``, under the real inputs of warm series.
+- `draw_inputs()` chooses the warm series whose inputs a simulated window gets.
 - `network_inputs()` lays a window out for the network, the same way for a
   simulated and for a real series: one row per day, left-padded to ``k_max``
-  rows, with a mask of the observed rows.
+  rows, with a mask of the observed rows. `lay_out()` is its jitted part.
 - `build_workflow()` assembles a ``bayesflow.BasicWorkflow``: a recurrent
   summary network that skips the padded rows through BayesFlow's
   ``summary_mask``, and a coupling flow.
 """
 
 from collections.abc import Mapping
+from functools import partial
 
 import bayesflow as bf
+import jax
+import jax.numpy as jnp
 import keras
 import numpy as np
 from jax import random
-from jaxtyping import Bool, Float, Int, PRNGKeyArray, Shaped
+from jaxtyping import Array, Bool, Float, PRNGKeyArray, Shaped
 
 from src.model import end_of_window, simulate
 from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
@@ -72,6 +76,40 @@ def simulate_windows(
     return Windows(theta=theta, sales=draw[Site.OBS][:k], future=draw[Site.OBS][k:])
 
 
+@partial(jax.jit, static_argnames="k_max")
+def lay_out(
+    asinh_sales: Float[Array, " k series"], inputs: Float[Array, " inputs k series"], *, k_max: int
+) -> tuple[Float[Array, " series k_max channels"], Bool[Array, " series k_max"]]:
+    """Stack the channels of context windows, pad them at the start and mark the observed rows.
+
+    This is the jitted part of `network_inputs()`, which transforms the sales
+    and checks the length of the window. It compiles once per shape and ``k_max``.
+
+    Parameters
+    ----------
+    asinh_sales
+        The transformed sales of the context window, shape ``(k, series)``.
+        They become the first channel.
+    inputs
+        The model inputs of the same days, shape ``(input, k, series)``. They
+        become the other channels, in the same order.
+    k_max
+        Number of rows of the output, at least ``k``.
+
+    Returns
+    -------
+    tuple
+        The channels ``(series, k_max, 1 + input)``, with the ``k`` days in the
+        last rows and zeros before them, and the mask ``(series, k_max)``, true
+        on the last ``k`` rows.
+    """
+    channels = jnp.concatenate([asinh_sales[None], inputs]).transpose(2, 1, 0)
+    num_series, k, _ = channels.shape
+    context = jnp.pad(channels, ((0, 0), (k_max - k, 0), (0, 0)))
+    observed = jnp.broadcast_to(jnp.arange(k_max) >= k_max - k, (num_series, k_max))
+    return context, observed
+
+
 def network_inputs(
     sales: Float[np.ndarray, " k series"],
     inputs: Float[np.ndarray, " inputs k series"],
@@ -104,15 +142,42 @@ def network_inputs(
     ValueError
         If the window is empty or longer than ``k_max``.
     """
-    k, num_series = sales.shape
+    k = sales.shape[0]
     if not 1 <= k <= k_max:
         msg = f"a context window needs between 1 and {k_max} days, got {k}"
         raise ValueError(msg)
-    channels = np.concatenate([np.arcsinh(sales)[None], inputs], axis=0).transpose(2, 1, 0)
-    padding = (k_max - k, 0)
-    context = np.pad(channels.astype(np.float32), ((0, 0), padding, (0, 0)))
-    observed = np.pad(np.ones((num_series, k), dtype=bool), ((0, 0), padding))
-    return context, observed
+    # The arcsinh of JAX differs from the one of NumPy in the last bit, which the networks read.
+    context, observed = lay_out(np.arcsinh(sales), inputs, k_max=k_max)
+    return np.asarray(context), np.asarray(observed)
+
+
+def draw_inputs(
+    rng_key: PRNGKeyArray, inputs: Float[Array, " inputs time warm"], *, num_series: int
+) -> tuple[PRNGKeyArray, Float[Array, " inputs time series"]]:
+    """Draw warm series with replacement and return their inputs.
+
+    A simulated series gets the inputs that one warm series had, on all days
+    and for all inputs together. `simulate_training_set()` maps this function
+    over one key per context length with ``jax.vmap``.
+
+    Parameters
+    ----------
+    rng_key
+        The random key. One half of its split chooses the series.
+    inputs
+        The model inputs of the warm series, shape ``(input, time, warm)``.
+    num_series
+        Number of series to draw. It can exceed the number of warm series.
+
+    Returns
+    -------
+    tuple
+        The other half of the split, a key for the simulation of the drawn
+        series, and their inputs, shape ``(input, time, num_series)``.
+    """
+    key_series, key_simulate = random.split(rng_key)
+    series = random.choice(key_series, inputs.shape[-1], (num_series,))
+    return key_simulate, inputs[:, :, series]
 
 
 def simulate_training_set(
@@ -145,28 +210,33 @@ def simulate_training_set(
         ``"theta"`` ``(n, dim)``, ``"context"`` ``(n, k_max, channels)``,
         ``"observed"`` ``(n, k_max)`` and ``"k"`` ``(n,)``, in the order of
         ``k``. BayesFlow shuffles the set at every epoch.
+
+    Notes
+    -----
+    The simulation is one call per context length, without ``jit`` or ``vmap``.
+    Both keep the random draws, but XLA then rounds the sales differently in
+    the last bit, and a study run again would train on other numbers. The draw
+    of the inputs only picks and copies values, so one call serves every length.
     """
-    k_max = max(priors)
+    lengths = sorted(priors)
+    k_max = lengths[-1]
+    draw = jax.jit(jax.vmap(partial(draw_inputs, num_series=num_per_k), in_axes=(0, None)))
+    keys, drawn = draw(random.split(rng_key, len(lengths)), inputs[:, -k_max:])
     theta: list[Float[np.ndarray, " num_per_k dim"]] = []
     context: list[Float[np.ndarray, " num_per_k k_max channels"]] = []
     observed: list[Bool[np.ndarray, " num_per_k k_max"]] = []
-    lengths: list[Int[np.ndarray, " num_per_k"]] = []
-    keys = random.split(rng_key, len(priors))
-    for key, (k, prior) in zip(keys, sorted(priors.items()), strict=True):
-        key_series, key_simulate = random.split(key)
-        series = np.asarray(random.choice(key_series, inputs.shape[-1], (num_per_k,)))
-        window = inputs[:, inputs.shape[1] - k :][:, :, series]
-        windows = simulate_windows(key_simulate, window, prior=prior, k=k)
+    for key, recent, k in zip(keys, np.asarray(drawn), lengths, strict=True):
+        window = recent[:, recent.shape[1] - k :]
+        windows = simulate_windows(key, window, prior=priors[k], k=k)
         rows, mask = network_inputs(windows.sales, window, k_max=k_max)
         theta.append(windows.theta)
         context.append(rows)
         observed.append(mask)
-        lengths.append(np.full(num_per_k, k))
     return {
         TrainingSet.THETA: np.concatenate(theta).astype(np.float32),
         TrainingSet.CONTEXT: np.concatenate(context),
         TrainingSet.OBSERVED: np.concatenate(observed),
-        TrainingSet.K: np.concatenate(lengths),
+        TrainingSet.K: np.repeat(lengths, num_per_k),
     }
 
 
@@ -327,7 +397,7 @@ def forecast_from_draws(
     numpy.ndarray
         Sales draws in sale units, shape ``(draws, horizon, series)``.
     """
-    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))[Site.OBS])
+    return np.asarray(simulate(rng_key, inputs, u=jnp.swapaxes(theta, 0, 1))[Site.OBS])
 
 
 def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, " *batch"]:
