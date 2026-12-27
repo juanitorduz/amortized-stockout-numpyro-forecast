@@ -116,6 +116,7 @@ The amortization has three steps. First, we fit the model to $800$ **warm** seri
 {{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-availability-factor >}}
 
 ```{=latex}
+\captionof{figure}{Tailor-made availability factor, set by hand (base prior) or learned (population prior).}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.755\linewidth}\vspace{0pt}
 ```
@@ -132,12 +133,10 @@ The **scale** is the sales of an average day. The **demand** is what the series 
 \vspace{3pt}
 ```
 
-We tailor this factor to the problem and learn its parameters from the data (Figure 1). At the latest forecast date, a typical series sells $70.7\%$ of its demand at half availability and only $4.9\%$ on a day without recorded stock. Hence, the parameters of this curve give us the cost of a stockout.
+We tailor this factor to our intuition (Figure 1). With full availability, we forecast the unconstrained demand. With zero availability, the sales should be close to zero (residual sales can remain). In between, the curve varies continuously and saturates, as the first hours on the shelf sell the most. At the latest forecast date, a typical series sells $70.7\%$ of its demand at half availability and only $4.9\%$ on a day without recorded stock. Hence, the parameters of this curve give us the cost of a stockout.
 
 ```{=latex}
 \end{minipage}
-\par\vspace{1pt}
-\captionof{figure}{A tailor-made availability factor, based on our intuition. With full availability, we forecast the unconstrained demand. With zero availability, the sales should be close to zero (residual sales can remain). In between, the curve varies continuously and saturates, as the first hours on the shelf sell the most. The curves differ in their parameters: set by hand (base prior) or learned from the warm series (population prior).}
 ```
 
 # Counterfactuals
