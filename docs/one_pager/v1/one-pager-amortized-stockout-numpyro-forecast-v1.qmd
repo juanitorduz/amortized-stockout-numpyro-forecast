@@ -1,6 +1,5 @@
 ---
-# Render from the repository root:
-#   quarto render docs/one_pager/v1/one-pager-amortized-stockout-numpyro-forecast-v1.qmd
+# Render from the repository root with `make one-pager`, which also updates the image in the README.
 # The text is a pitch with sentences of its own, and its numbers are those of the white paper.
 # docs/white_paper/v1/check_numbers.py builds every number and the table from results/, and with --pages
 # checks that the PDF has one page.
