@@ -12,52 +12,30 @@ the state on the day before the new series' window and the static coordinates
 vectors without the Normal.
 """
 
-from collections.abc import Mapping
 from time import perf_counter
-from typing import Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 from jax import random
-from jaxtyping import Float
+from jax.typing import ArrayLike
+from jaxtyping import Float, PRNGKeyArray
 from numpyro.infer import SVI, Trace_ELBO
 from numpyro.infer.autoguide import AutoNormal
 from numpyro.infer.initialization import init_to_median
 from numpyro_forecast import draw_posterior
 from numpyro_forecast.typing import ForecastModel
 
-from src.model import COORDINATES, DYNAMICS, STATE, Prior, base_prior
+from src.model import base_prior
+from src.names import COORDINATES, DYNAMICS, STATE, Site
+from src.types import Dynamics, PanelFit, Posterior, Prior
 
-Array = jax.Array
+DYNAMICS_INDEX = [COORDINATES.index(name) for name in DYNAMICS]
+"""The positions of `DYNAMICS` in `COORDINATES`."""
 
-
-Dynamics = Literal["fitted", "base"]
-"""How `population_prior()` treats the dynamics coordinates."""
-
-_DYNAMICS = [COORDINATES.index(name) for name in DYNAMICS]
-_DYNAMICS_AFTER_SCALE = [1 + index for index in _DYNAMICS]
-
-
-class PanelFit(NamedTuple):
-    """The result of one SVI fit.
-
-    Attributes
-    ----------
-    posterior
-        Draws of every site of the model, each with a leading draw axis:
-        ``"u"`` ``(draws, series, dim)`` and the paths ``"level"``, ``"slope"``
-        and ``"drift"`` ``(draws, time, series)`` among them.
-    losses
-        The negative ELBO of each step.
-    seconds
-        Wall time of the optimization, compilation included.
-    """
-
-    posterior: dict[str, np.ndarray]
-    losses: Float[np.ndarray, " steps"]
-    seconds: float
+DYNAMICS_INDEX_AFTER_SCALE = [1 + index for index in DYNAMICS_INDEX]
+"""The same positions in a vector with the log scale first."""
 
 
 def svi_optimizer(
@@ -92,10 +70,10 @@ def svi_optimizer(
 
 
 def fit_panel(
-    rng_key: Array,
+    rng_key: PRNGKeyArray,
     model: ForecastModel,
-    covariates: Float[Array | np.ndarray, " inputs time series"],
-    data: Float[Array | np.ndarray, " time series"],
+    covariates: Float[ArrayLike, " inputs time series"],
+    data: Float[ArrayLike, " time series"],
     *,
     num_steps: int,
     num_draws: int,
@@ -156,7 +134,7 @@ def fit_panel(
 
 
 def pooled_parameters(
-    posterior: Mapping[str, np.ndarray], log_scale: Float[np.ndarray, " series"], *, k: int
+    posterior: Posterior, log_scale: Float[np.ndarray, " series"], *, k: int
 ) -> Float[np.ndarray, " rows dim"]:
     """Pool the parameters of the warm series as seen ``k`` days before the end of the fit.
 
@@ -185,7 +163,7 @@ def pooled_parameters(
     ValueError
         If ``k`` is negative or larger than the fitted window.
     """
-    u, level, slope = posterior["u"], posterior["level"], posterior["slope"]
+    u, level, slope = posterior[Site.U], posterior[Site.LEVEL], posterior[Site.SLOPE]
     num_days = level.shape[1]
     if not 0 <= k <= num_days:
         msg = f"k must be between 0 and the {num_days} fitted days, got {k}"
@@ -202,7 +180,7 @@ def pooled_parameters(
 
 
 def population_prior(
-    posterior: Mapping[str, np.ndarray],
+    posterior: Posterior,
     log_scale: Float[np.ndarray, " series"],
     *,
     k: int,
@@ -223,7 +201,7 @@ def population_prior(
     k
         Days of history of the new series, between zero and the fitted length.
     dynamics
-        ``"fitted"`` keeps the pooled values of the `~src.model.DYNAMICS`
+        ``"fitted"`` keeps the pooled values of the `~src.names.DYNAMICS`
         coordinates. ``"base"`` resets them to the base prior, independent of
         the other coordinates: mean-field SVI over a sampled path shrinks the
         scales of the random walk, and this option does not pass that on.
@@ -237,11 +215,11 @@ def population_prior(
     loc, covariance = pooled.mean(axis=0), np.cov(pooled, rowvar=False)
     if dynamics == "base":
         base = base_prior()
-        index = _DYNAMICS_AFTER_SCALE
-        loc[index] = base.loc[_DYNAMICS]
+        index = DYNAMICS_INDEX_AFTER_SCALE
+        loc[index] = base.loc[DYNAMICS_INDEX]
         covariance[index, :] = 0.0
         covariance[:, index] = 0.0
-        covariance[index, index] = np.diag(base.scale_tril)[_DYNAMICS] ** 2
+        covariance[index, index] = np.diag(base.scale_tril)[DYNAMICS_INDEX] ** 2
     return Prior(
         loc=loc.astype(np.float32),
         scale_tril=np.linalg.cholesky(covariance).astype(np.float32),
@@ -249,8 +227,8 @@ def population_prior(
 
 
 def population_draws(
-    rng_key: Array,
-    posterior: Mapping[str, np.ndarray],
+    rng_key: PRNGKeyArray,
+    posterior: Posterior,
     log_scale: Float[np.ndarray, " series"],
     *,
     k: int,
@@ -261,7 +239,7 @@ def population_draws(
     """Draw the parameters of new series from the pooled vectors of the warm series.
 
     This is `population_prior()` without its Normal: every draw is one row of
-    `pooled_parameters()`. With ``dynamics="base"`` the `~src.model.DYNAMICS`
+    `pooled_parameters()`. With ``dynamics="base"`` the `~src.names.DYNAMICS`
     coordinates of each draw are independent draws of the base prior, as in
     the population prior.
 
@@ -293,7 +271,7 @@ def population_draws(
     draws = pooled[np.asarray(random.choice(key_rows, pooled.shape[0], shape))]
     if dynamics == "base":
         base = base_prior()
-        noise = np.asarray(random.normal(key_dynamics, (*shape, len(_DYNAMICS))))
-        scale = np.diag(base.scale_tril)[_DYNAMICS]
-        draws[..., _DYNAMICS_AFTER_SCALE] = base.loc[_DYNAMICS] + scale * noise
+        noise = np.asarray(random.normal(key_dynamics, (*shape, len(DYNAMICS_INDEX))))
+        scale = np.diag(base.scale_tril)[DYNAMICS_INDEX]
+        draws[..., DYNAMICS_INDEX_AFTER_SCALE] = base.loc[DYNAMICS_INDEX] + scale * noise
     return draws

@@ -6,7 +6,6 @@ import pytest
 from jax import random
 
 from src.amortizer import (
-    TARGETS,
     build_workflow,
     demand_level,
     forecast_from_draws,
@@ -16,8 +15,9 @@ from src.amortizer import (
     simulate_windows,
     train,
 )
-from src.data import INPUTS
-from src.model import Prior, base_prior
+from src.model import base_prior
+from src.names import INPUTS, TARGETS
+from src.types import Prior
 
 K_MAX = 6
 

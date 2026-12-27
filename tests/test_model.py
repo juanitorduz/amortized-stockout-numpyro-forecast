@@ -9,10 +9,7 @@ from jax import random
 from numpyro import handlers
 from scipy import special, stats
 
-from src.data import FEATURES, INPUTS
 from src.model import (
-    COORDINATES,
-    Prior,
     availability_factor,
     base_prior,
     end_of_window,
@@ -20,6 +17,8 @@ from src.model import (
     simulate,
     unpack,
 )
+from src.names import COORDINATES, FEATURES, INPUTS
+from src.types import Prior
 
 
 def _inputs(duration: int, num_series: int, seed: int = 0) -> np.ndarray:

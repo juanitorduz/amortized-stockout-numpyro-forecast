@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
-from src.benchmarks import CHRONOS_AHEAD, CHRONOS_REPEATED
+from src.names import Method
 
 FORECAST_STAGES = ("warm", "train", "amortized", "refit", "nixtla", "lightgbm", "chronos")
 ORIGIN = FIRST_DAY + timedelta(days=24)
@@ -24,8 +24,8 @@ READ_THE_INPUTS = (
     "prior",
     "LightGBM",
     "Chronos-2 + covariates",
-    CHRONOS_REPEATED,
-    CHRONOS_AHEAD,
+    Method.CHRONOS_REPEATED,
+    Method.CHRONOS_AHEAD,
 )
 READ_NO_INPUT = (
     "Naive",

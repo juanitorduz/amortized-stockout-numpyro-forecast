@@ -25,47 +25,24 @@ The pieces:
 """
 
 from collections.abc import Mapping
-from typing import NamedTuple
 
 import bayesflow as bf
-import jax
 import keras
 import numpy as np
 from jax import random
-from jaxtyping import Bool, Float
+from jaxtyping import Bool, Float, Int, PRNGKeyArray, Shaped
 
-from src.data import FEATURES
-from src.model import COORDINATES, SCALE, Prior, end_of_window, simulate
-
-Array = jax.Array
-
-TARGETS = (SCALE, *COORDINATES)
-"""The coordinates of the network's target vector, in order."""
-
-
-class Windows(NamedTuple):
-    """Simulated series: parameters, the context window and the days after it.
-
-    Attributes
-    ----------
-    theta
-        The targets in `TARGETS` order, shape ``(series, dim)``: the log scale,
-        the state on the last context day and the static coordinates.
-    sales
-        The simulated sales of the context window, shape ``(k, series)``.
-    future
-        The simulated sales of the days after the context, shape
-        ``(horizon, series)``; ``horizon`` is zero when the inputs end with
-        the context.
-    """
-
-    theta: Float[np.ndarray, " series dim"]
-    sales: Float[np.ndarray, " k series"]
-    future: Float[np.ndarray, " horizon series"]
+from src.model import end_of_window, simulate
+from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
+from src.types import Prior, Windows
 
 
 def simulate_windows(
-    rng_key: Array, inputs: Float[np.ndarray, " inputs duration series"], *, prior: Prior, k: int
+    rng_key: PRNGKeyArray,
+    inputs: Float[np.ndarray, " inputs duration series"],
+    *,
+    prior: Prior,
+    k: int,
 ) -> Windows:
     """Draw one series per column of ``inputs`` from the prior.
 
@@ -91,8 +68,8 @@ def simulate_windows(
         name: np.asarray(value[0])
         for name, value in simulate(rng_key, inputs, prior=prior).items()
     }
-    theta = end_of_window(draw["u"], draw["level"][:k], draw["slope"][:k])
-    return Windows(theta=theta, sales=draw["obs"][:k], future=draw["obs"][k:])
+    theta = end_of_window(draw[Site.U], draw[Site.LEVEL][:k], draw[Site.SLOPE][:k])
+    return Windows(theta=theta, sales=draw[Site.OBS][:k], future=draw[Site.OBS][k:])
 
 
 def network_inputs(
@@ -139,12 +116,12 @@ def network_inputs(
 
 
 def simulate_training_set(
-    rng_key: Array,
+    rng_key: PRNGKeyArray,
     inputs: Float[np.ndarray, " inputs time series"],
     priors: Mapping[int, Prior],
     *,
     num_per_k: int,
-) -> dict[str, np.ndarray]:
+) -> dict[str, Shaped[np.ndarray, " n ..."]]:
     """Simulate windows of every context length and lay them out for training.
 
     For each ``k`` of ``priors``, ``num_per_k`` series are drawn under the
@@ -170,10 +147,10 @@ def simulate_training_set(
         ``k``. BayesFlow shuffles the set at every epoch.
     """
     k_max = max(priors)
-    theta: list[np.ndarray] = []
-    context: list[np.ndarray] = []
-    observed: list[np.ndarray] = []
-    lengths: list[np.ndarray] = []
+    theta: list[Float[np.ndarray, " num_per_k dim"]] = []
+    context: list[Float[np.ndarray, " num_per_k k_max channels"]] = []
+    observed: list[Bool[np.ndarray, " num_per_k k_max"]] = []
+    lengths: list[Int[np.ndarray, " num_per_k"]] = []
     keys = random.split(rng_key, len(priors))
     for key, (k, prior) in zip(keys, sorted(priors.items()), strict=True):
         key_series, key_simulate = random.split(key)
@@ -186,10 +163,10 @@ def simulate_training_set(
         observed.append(mask)
         lengths.append(np.full(num_per_k, k))
     return {
-        "theta": np.concatenate(theta).astype(np.float32),
-        "context": np.concatenate(context),
-        "observed": np.concatenate(observed),
-        "k": np.concatenate(lengths),
+        TrainingSet.THETA: np.concatenate(theta).astype(np.float32),
+        TrainingSet.CONTEXT: np.concatenate(context),
+        TrainingSet.OBSERVED: np.concatenate(observed),
+        TrainingSet.K: np.concatenate(lengths),
     }
 
 
@@ -233,9 +210,9 @@ def build_workflow(
     keras.utils.set_random_seed(seed)
     adapter = (
         bf.Adapter()
-        .rename("theta", "inference_variables")
-        .rename("context", "summary_variables")
-        .rename("observed", "summary_mask")
+        .rename(TrainingSet.THETA, "inference_variables")
+        .rename(TrainingSet.CONTEXT, "summary_variables")
+        .rename(TrainingSet.OBSERVED, "summary_mask")
     )
     summary_network = bf.networks.RecurrentNetwork(
         summary_dim=summary_dim,
@@ -259,8 +236,8 @@ def build_workflow(
 
 def train(
     workflow: bf.BasicWorkflow,
-    training: Mapping[str, np.ndarray],
-    validation: Mapping[str, np.ndarray],
+    training: Mapping[str, Shaped[np.ndarray, " n_training ..."]],
+    validation: Mapping[str, Shaped[np.ndarray, " n_validation ..."]],
     *,
     epochs: int,
     batch_size: int = 256,
@@ -284,7 +261,7 @@ def train(
         The training and validation loss of each epoch, under ``"loss"`` and
         ``"val_loss"``.
     """
-    keys = ("theta", "context", "observed")
+    keys = (TrainingSet.THETA, TrainingSet.CONTEXT, TrainingSet.OBSERVED)
     history = workflow.fit_offline(
         data={key: training[key] for key in keys},
         epochs=epochs,
@@ -321,14 +298,16 @@ def sample_posterior(
     numpy.ndarray
         Draws of `TARGETS`, shape ``(series, draws, dim)``.
     """
-    conditions = {"context": context, "observed": observed}
+    conditions = {TrainingSet.CONTEXT: context, TrainingSet.OBSERVED: observed}
     return np.asarray(
-        estimator.sample(num_samples=num_draws, conditions=conditions, seed=seed)["theta"]
+        estimator.sample(num_samples=num_draws, conditions=conditions, seed=seed)[
+            TrainingSet.THETA
+        ]
     )
 
 
 def forecast_from_draws(
-    rng_key: Array,
+    rng_key: PRNGKeyArray,
     theta: Float[np.ndarray, " series draws dim"],
     inputs: Float[np.ndarray, " inputs horizon series"],
 ) -> Float[np.ndarray, " draws horizon series"]:
@@ -348,7 +327,7 @@ def forecast_from_draws(
     numpy.ndarray
         Sales draws in sale units, shape ``(draws, horizon, series)``.
     """
-    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))["obs"])
+    return np.asarray(simulate(rng_key, inputs, u=np.swapaxes(theta, 0, 1))[Site.OBS])
 
 
 def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, " *batch"]:
@@ -370,6 +349,6 @@ def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, "
     numpy.ndarray
         The demand level of each vector.
     """
-    level = theta[..., TARGETS.index("level")]
-    launch = theta[..., TARGETS.index(f"effect_{FEATURES[-1]}")]
-    return np.asarray(np.exp(theta[..., TARGETS.index(SCALE)]) * (level + launch))
+    level = theta[..., TARGETS.index(Coordinate.LEVEL)]
+    launch = theta[..., TARGETS.index(EFFECT_COORDINATES[-1])]
+    return np.asarray(np.exp(theta[..., TARGETS.index(Coordinate.LOG_SCALE)]) * (level + launch))

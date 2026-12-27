@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 from jaxtyping import TypeCheckError
 
-from src import amortizer, benchmarks, data, evaluation, inference, model
+from src import amortizer, benchmarks, data, evaluation, inference, model, types
 
 
 def _data() -> None:
@@ -29,7 +29,7 @@ def _amortizer() -> None:
 
 
 def _evaluation() -> None:
-    comparison = evaluation.Comparison(0.0, 0.0, 0.0, 1.0)
+    comparison = types.Comparison(0.0, 0.0, 0.0, 1.0)
     evaluation.verdict(comparison, margin="2%")  # ty: ignore[invalid-argument-type]
 
 

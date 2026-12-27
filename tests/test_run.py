@@ -12,9 +12,10 @@ import polars as pl
 import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
-from src.benchmarks import CHRONOS_AHEAD, CHRONOS_REPEATED, COVARIATES
 from src.data import PLAN_WINDOW, forecast_window
-from src.evaluation import Comparison, verdict
+from src.evaluation import verdict
+from src.names import COVARIATES, Method
+from src.types import Comparison
 
 STAGES = (
     "warm",
@@ -386,7 +387,7 @@ def test_every_run_is_scored_on_every_cold_series(run: ModuleType, results: Path
         "Naive",
         "population",
         "prior",
-        CHRONOS_AHEAD,
+        Method.CHRONOS_AHEAD,
     )
     lengths = {method: set(scores.filter(pl.col("method") == method)["k"]) for method in methods}
     assert lengths == {
@@ -397,7 +398,7 @@ def test_every_run_is_scored_on_every_cold_series(run: ModuleType, results: Path
         "Naive": {3, 7, 24},
         "population": {0},
         "prior": {0},
-        CHRONOS_AHEAD: {3, 7, 24},
+        Method.CHRONOS_AHEAD: {3, 7, 24},
     }
     seeds = (
         scores.filter(pl.col("method") == "amortized")
@@ -422,8 +423,8 @@ def test_the_comparisons_cover_every_context_and_reference(results: Path) -> Non
         "svi (base prior)",
         "LightGBM",
         "Naive",
-        CHRONOS_REPEATED,
-        CHRONOS_AHEAD,
+        Method.CHRONOS_REPEATED,
+        Method.CHRONOS_AHEAD,
     }
     assert references <= set(amortized["reference"])
 

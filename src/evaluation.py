@@ -1,7 +1,7 @@
 r"""Scores of quantile forecasts and paired comparisons between methods.
 
 Every method of the study is reduced to the same 19 quantile levels
-(`src.data.QUANTILES`), so one score treats sample-based and quantile-based
+(`src.names.QUANTILES`), so one score treats sample-based and quantile-based
 forecasts alike. The score is the CRPS approximated on those levels,
 
 $$
@@ -15,7 +15,6 @@ calibrated Normal forecast it is about 5% above the exact value.
 
 from collections.abc import Sequence
 from datetime import date
-from typing import Literal, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -23,30 +22,9 @@ from jaxtyping import Float
 from scipy.stats import bootstrap
 from utilsforecast.losses import mqloss
 
-from src.data import FORECAST_SCHEMA, QUANTILE_COLUMNS, QUANTILES
-
-Verdict = Literal["better", "not worse", "worse", "undecided"]
-"""The outcome of comparing a method with a reference (see `verdict()`)."""
-
-
-class Comparison(NamedTuple):
-    """A paired difference of mean scores between a method and a reference.
-
-    Attributes
-    ----------
-    difference
-        Mean score of the method minus mean score of the reference. Negative
-        favors the method.
-    low, high
-        The bounds of the bootstrap interval of ``difference``.
-    reference
-        Mean score of the reference.
-    """
-
-    difference: float
-    low: float
-    high: float
-    reference: float
+from src.names import QUANTILE_COLUMNS, QUANTILES, Column, Score
+from src.schemas import ForecastSchema
+from src.types import Comparison, Verdict
 
 
 def quantile_forecast(
@@ -73,22 +51,22 @@ def quantile_forecast(
     Returns
     -------
     polars.DataFrame
-        A frame in the `src.data.FORECAST_SCHEMA` layout.
+        A frame in the `src.schemas.ForecastSchema` layout.
     """
     quantiles = np.quantile(np.clip(draws, 0.0, None), QUANTILES, axis=0)
     num_days, num_series = quantiles.shape[1:]
     frame = pl.DataFrame(
         {
-            "unique_id": np.repeat(np.asarray(unique_id), num_days),
-            "ds": list(ds) * num_series,
-            "method": method,
+            Column.UNIQUE_ID: np.repeat(np.asarray(unique_id), num_days),
+            Column.DS: list(ds) * num_series,
+            Column.METHOD: method,
             **{
                 name: quantiles[i].T.reshape(-1).astype(np.float64)
                 for i, name in enumerate(QUANTILE_COLUMNS)
             },
         }
     )
-    return FORECAST_SCHEMA.validate(frame)
+    return ForecastSchema.validate(frame)
 
 
 def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFrame:
@@ -97,7 +75,7 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     Parameters
     ----------
     forecasts
-        Quantile forecasts in the `src.data.FORECAST_SCHEMA` layout, of one or
+        Quantile forecasts in the `src.schemas.ForecastSchema` layout, of one or
         several methods.
     actuals
         The observed sales, with the columns ``unique_id``, ``ds`` and ``y``.
@@ -124,19 +102,21 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     Raises
     ------
     pandera.errors.SchemaError
-        If ``forecasts`` breaks `src.data.FORECAST_SCHEMA`.
+        If ``forecasts`` breaks `src.schemas.ForecastSchema`.
     ValueError
         If a forecast row has no observed sales.
     """
-    keys = ["method", "unique_id", "ds"]
-    forecasts = FORECAST_SCHEMA.validate(forecasts)
-    scored = forecasts.join(actuals.select("unique_id", "ds", "y"), on=["unique_id", "ds"])
-    if scored.height != forecasts.height or scored["y"].null_count() > 0:
+    keys = [Column.METHOD, Column.UNIQUE_ID, Column.DS]
+    forecasts = ForecastSchema.validate(forecasts)
+    scored = forecasts.join(
+        actuals.select(Column.UNIQUE_ID, Column.DS, Column.Y), on=[Column.UNIQUE_ID, Column.DS]
+    )
+    if scored.height != forecasts.height or scored[Column.Y].null_count() > 0:
         msg = "every forecast row needs observed sales"
         raise ValueError(msg)
     scored = scored.with_row_index("cell").with_columns(pl.col("cell").cast(pl.String))
     pinball = mqloss(
-        scored.select("cell", "y", *QUANTILE_COLUMNS),
+        scored.select("cell", Column.Y, *QUANTILE_COLUMNS),
         models={"pinball": list(QUANTILE_COLUMNS)},
         quantiles=np.asarray(QUANTILES),
         id_col="cell",
@@ -146,19 +126,19 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
         scored.join(pinball, on="cell")
         .select(
             *keys,
-            "y",
-            (2.0 * pl.col("pinball")).alias("crps"),
-            pl.col("y").is_between(pl.col(low), pl.col(high)).alias("covered"),
-            (pl.col("y") < pl.col(low)).alias("below"),
-            (pl.col("y") > pl.col(high)).alias("above"),
-            (pl.col(low) == 0.0).alias("lower_at_zero"),
-            (pl.col(low) == pl.col(high)).alias("zero_width"),
-            pl.sum_horizontal([pl.col(name) < pl.col("y") for name in QUANTILE_COLUMNS])
+            Column.Y,
+            (2.0 * pl.col("pinball")).alias(Score.CRPS),
+            pl.col(Column.Y).is_between(pl.col(low), pl.col(high)).alias(Score.COVERED),
+            (pl.col(Column.Y) < pl.col(low)).alias(Score.BELOW),
+            (pl.col(Column.Y) > pl.col(high)).alias(Score.ABOVE),
+            (pl.col(low) == 0.0).alias(Score.LOWER_AT_ZERO),
+            (pl.col(low) == pl.col(high)).alias(Score.ZERO_WIDTH),
+            pl.sum_horizontal([pl.col(name) < pl.col(Column.Y) for name in QUANTILE_COLUMNS])
             .cast(pl.Int32)
-            .alias("pit"),
-            pl.sum_horizontal([pl.col(name) == pl.col("y") for name in QUANTILE_COLUMNS])
+            .alias(Score.PIT),
+            pl.sum_horizontal([pl.col(name) == pl.col(Column.Y) for name in QUANTILE_COLUMNS])
             .cast(pl.Int32)
-            .alias("pit_ties"),
+            .alias(Score.PIT_TIES),
         )
         .sort(keys)
     )
@@ -178,8 +158,8 @@ def paired_bootstrap(
     method: str,
     reference: str,
     *,
-    keys: Sequence[str] = ("unique_id", "ds"),
-    cluster: str = "unique_id",
+    keys: Sequence[str] = (Column.UNIQUE_ID, Column.DS),
+    cluster: str = Column.UNIQUE_ID,
     n_resamples: int = 10_000,
     confidence_level: float = 0.95,
     seed: int = 0,
@@ -223,8 +203,8 @@ def paired_bootstrap(
         fewer than two clusters.
     """
     columns = list(dict.fromkeys([*keys, cluster]))
-    ours = scores.filter(pl.col("method") == method).select(*columns, "crps")
-    theirs = scores.filter(pl.col("method") == reference).select(*columns, "crps")
+    ours = scores.filter(pl.col(Column.METHOD) == method).select(*columns, Score.CRPS)
+    theirs = scores.filter(pl.col(Column.METHOD) == reference).select(*columns, Score.CRPS)
     paired = ours.join(theirs, on=columns, suffix="_reference")
     if paired.is_empty():
         msg = f"{method!r} and {reference!r} share no scored cell"
@@ -232,7 +212,7 @@ def paired_bootstrap(
     clusters = (
         paired.group_by(cluster)
         .agg(
-            (pl.col("crps") - pl.col("crps_reference")).sum().alias("difference"),
+            (pl.col(Score.CRPS) - pl.col("crps_reference")).sum().alias("difference"),
             pl.col("crps_reference").sum().alias("reference"),
             pl.len().cast(pl.Float64).alias("cells"),
         )
