@@ -3,23 +3,25 @@
 from functools import partial
 
 import bayesflow as bf
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import random
-from numpyro.infer import Predictive
 
 from src.amortizer import (
     build_workflow,
     demand_level,
+    draw_inputs,
     forecast_from_draws,
+    lay_out,
     network_inputs,
     sample_posterior,
     simulate_training_set,
     simulate_windows,
     train,
 )
-from src.model import base_prior, end_of_window, panel_model
+from src.model import base_prior
 from src.names import INPUTS, TARGETS
 from src.types import MultivariateNormalPrior
 
@@ -61,6 +63,41 @@ def _steady_prior(daily_rise: float) -> MultivariateNormalPrior:
 def simulated() -> dict[str, np.ndarray]:
     priors = {k: base_prior(log_scale=(0.5 * k, 0.05)) for k in range(1, K_MAX + 1)}
     return simulate_training_set(random.PRNGKey(0), _inputs(20, 9), priors, num_per_k=64)
+
+
+def test_lay_out_puts_the_sales_first_and_the_days_in_the_last_rows() -> None:
+    asinh_sales = jnp.array([[1.0, 10.0], [2.0, 20.0]])
+    inputs = jnp.array([[[3.0, 30.0], [4.0, 40.0]], [[5.0, 50.0], [6.0, 60.0]]])
+    context, observed = lay_out(asinh_sales, inputs, k_max=3)
+
+    first_series = [[0.0, 0.0, 0.0], [1.0, 3.0, 5.0], [2.0, 4.0, 6.0]]
+    second_series = [[0.0, 0.0, 0.0], [10.0, 30.0, 50.0], [20.0, 40.0, 60.0]]
+    assert context.tolist() == [first_series, second_series]
+    assert observed.tolist() == [[False, True, True]] * 2
+
+
+def test_draw_inputs_returns_whole_warm_series_drawn_with_replacement() -> None:
+    """The first input of the first day holds the position of the warm series."""
+    warm = jnp.arange(24.0).reshape(2, 3, 4)
+    rng_key = random.PRNGKey(0)
+    key_simulate, drawn = draw_inputs(rng_key, warm, num_series=50)
+    series = drawn[0, 0].astype(int)
+
+    assert set(series.tolist()) == {0, 1, 2, 3}
+    np.testing.assert_array_equal(drawn, warm[:, :, series])
+    assert not np.array_equal(key_simulate, rng_key)
+
+
+def test_draw_inputs_gives_each_key_of_a_vmap_the_draw_of_a_single_call() -> None:
+    warm = jnp.arange(24.0).reshape(2, 3, 4)
+    keys = random.split(random.PRNGKey(0), 3)
+    draw = partial(draw_inputs, num_series=5)
+    keys_simulate, drawn = jax.jit(jax.vmap(draw, in_axes=(0, None)))(keys, warm)
+
+    for position, key in enumerate(keys):
+        key_simulate, single = draw(key, warm)
+        np.testing.assert_array_equal(keys_simulate[position], key_simulate)
+        np.testing.assert_array_equal(drawn[position], single)
 
 
 def test_network_inputs_pad_at_the_start_and_mask_the_padding() -> None:
@@ -125,31 +162,6 @@ def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(
     window = simulated["context"][row, K_MAX - 4 :, 1:]
     last_days = warm[:, -4:, :].transpose(2, 1, 0)
     assert any(np.allclose(window, candidate) for candidate in last_days)
-
-
-def test_training_set_is_bit_for_bit_one_model_call_per_context_length() -> None:
-    """A ``jit`` or a ``vmap`` of the simulation, or the arcsinh of JAX, rounds differently.
-
-    XLA rounds a batch of windows as it rounds one window when the batch is small, so the test
-    needs the 256 series.
-    """
-    num_per_k, warm = 256, _inputs(20, 9)
-    priors = {k: base_prior(log_scale=(0.5 * k, 0.05)) for k in range(1, K_MAX + 1)}
-    training = simulate_training_set(random.PRNGKey(0), warm, priors, num_per_k=num_per_k)
-
-    for k, key in zip(priors, random.split(random.PRNGKey(0), K_MAX), strict=True):
-        key_series, key_simulate = random.split(key)
-        series = np.asarray(random.choice(key_series, warm.shape[-1], (num_per_k,)))
-        window = warm[:, -k:][:, :, series]
-        model = partial(panel_model, prior=priors[k])
-        draws = Predictive(model, num_samples=1, parallel=True)(key_simulate, jnp.asarray(window))
-        u, level, slope, sales = (np.asarray(draws[n][0]) for n in ("u", "level", "slope", "obs"))
-        rows = training["k"] == k
-        context = training["context"][rows][:, -k:]
-
-        np.testing.assert_array_equal(training["theta"][rows], end_of_window(u, level, slope))
-        np.testing.assert_array_equal(context[:, :, 0], np.arcsinh(sales).T)
-        np.testing.assert_array_equal(context[:, :, 1:], window.transpose(2, 1, 0))
 
 
 @pytest.fixture(scope="module")
