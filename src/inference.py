@@ -29,7 +29,7 @@ from numpyro_forecast.typing import ForecastModel
 
 from src.model import base_prior
 from src.names import COORDINATES, DYNAMICS, STATE, Site
-from src.types import Dynamics, PanelFit, Posterior, Prior
+from src.types import Dynamics, MultivariateNormalPrior, PanelFit, Posterior
 
 DYNAMICS_INDEX = [COORDINATES.index(name) for name in DYNAMICS]
 """The positions of `DYNAMICS` in `COORDINATES`."""
@@ -185,7 +185,7 @@ def population_prior(
     *,
     k: int,
     dynamics: Dynamics = "fitted",
-) -> Prior:
+) -> MultivariateNormalPrior:
     """Read the prior of a new series with ``k`` days of history from a warm fit.
 
     The prior is the Normal with the mean and the covariance of
@@ -208,7 +208,7 @@ def population_prior(
 
     Returns
     -------
-    Prior
+    MultivariateNormalPrior
         The prior of ``u`` with the log scale as its first coordinate.
     """
     pooled = pooled_parameters(posterior, log_scale, k=k).astype(np.float64)
@@ -220,7 +220,7 @@ def population_prior(
         covariance[index, :] = 0.0
         covariance[:, index] = 0.0
         covariance[index, index] = np.diag(base.scale_tril)[DYNAMICS_INDEX] ** 2
-    return Prior(
+    return MultivariateNormalPrior(
         loc=loc.astype(np.float32),
         scale_tril=np.linalg.cholesky(covariance).astype(np.float32),
     )

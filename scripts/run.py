@@ -83,7 +83,7 @@ from src.inference import fit_panel, population_draws, population_prior
 from src.model import base_prior, end_of_window, panel_model, simulate, unpack
 from src.names import COVARIATES, QUANTILE_COLUMNS, TARGETS, ChronosLocation
 from src.schemas import ForecastSchema
-from src.types import Dynamics, PanelArrays, Posterior, Prior
+from src.types import Dynamics, MultivariateNormalPrior, PanelArrays, Posterior
 
 INFORMATION = ("planned", "realized")
 """The two information sets about the availability of the forecast days."""
@@ -452,7 +452,7 @@ def load_warm_fit(cfg: Config) -> Posterior:
         return {name: stored[name] for name in stored.files}
 
 
-def panel_base_prior(log_scale: Float[np.ndarray, " series"]) -> Prior:
+def panel_base_prior(log_scale: Float[np.ndarray, " series"]) -> MultivariateNormalPrior:
     """Return the base prior with the Normal fitted to the log scales of the warm series."""
     return base_prior(log_scale=(float(log_scale.mean()), float(log_scale.std())))
 

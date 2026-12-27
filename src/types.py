@@ -65,7 +65,7 @@ class PanelArrays(NamedTuple):
     ds: list[date]
 
 
-class Prior(NamedTuple):
+class MultivariateNormalPrior(NamedTuple):
     """A multivariate Normal prior of ``u`` in unconstrained space.
 
     Attributes

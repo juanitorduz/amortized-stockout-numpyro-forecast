@@ -18,7 +18,7 @@ from src.model import (
     unpack,
 )
 from src.names import COORDINATES, FEATURES, INPUTS
-from src.types import Prior
+from src.types import MultivariateNormalPrior
 
 
 def _inputs(duration: int, num_series: int, seed: int = 0) -> np.ndarray:
@@ -259,7 +259,7 @@ def test_simulate_takes_either_a_prior_or_u() -> None:
 def test_simulate_without_u_draws_it_from_the_prior() -> None:
     loc = np.zeros(len(COORDINATES) + 1, dtype=np.float32)
     loc[0], loc[1] = 2.0, 1.0
-    prior = Prior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
+    prior = MultivariateNormalPrior(loc=loc, scale_tril=1e-3 * np.eye(loc.size, dtype=np.float32))
     draws = simulate(random.PRNGKey(5), _inputs(5, 3), prior=prior, num_draws=7)
     assert draws["u"].shape == (7, 3, loc.size)
     np.testing.assert_allclose(draws["u"][..., 0], 2.0, atol=0.01)
