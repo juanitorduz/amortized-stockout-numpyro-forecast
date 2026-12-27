@@ -163,7 +163,7 @@ Four mechanical rules hold everywhere:
 - The caption of a table is below the table, as that of a figure (`tbl-cap-location: bottom`).
 - The paper has an unnumbered *References* section before the *Appendix*, with one line per source that the text cites. Check the first author of every reference against its source.
 - The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
-- `docs/one_pager/v1/` holds a one-page summary of the paper. Its numbers come from the paper, and `check_numbers.py` checks them too (with `--pages`, that it still fits on one page). After a change of the paper, read the one-pager again.
+- `docs/one_pager/v1/` holds a one-page summary of the paper. Every sentence of its body is a sentence of the paper, at most cut at a clause, so do not paraphrase. `check_numbers.py` checks this and the rows of its table (with `--pages`, that it still fits on one page). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`).
 
 ## Commands
 

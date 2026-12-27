@@ -14,8 +14,8 @@ exactly once, or `times` times, so an edit of a number in the prose fails here. 
 here as the lines of a LaTeX tabular, and the tabular of the paper must equal these lines: paste
 the output of `--tables` into the source, never type a row. `--pages` needs `pdftoppm` (poppler).
 
-The ranges of the table of the one-pager are recomputed, and every other number or range of the
-one-pager must be printed in the paper. That a number sits next to the right claim is not checked.
+The rows of the table of the one-pager are recomputed, and every sentence of its body must be a
+sentence of the paper, which may end or start at a clause. Its captions are not checked.
 """
 
 import json
@@ -130,6 +130,12 @@ def check(
         ]
     FAILED.extend(f"{claim}: {error}" for error in errors)
     print(f"{'FAIL' if errors else 'ok  '}  {claim}: {printed}")
+
+
+def plain(markdown: str) -> str:
+    """Return a text without its bold, its code marks, its links and its cross references."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", markdown)
+    return re.sub(r"\*\*|`| \(@[^)]+\)", "", text)
 
 
 def span(values: list[float], digits: int) -> tuple[float, float]:
@@ -2143,47 +2149,32 @@ else:
 
     # The one-pager
     one_pager = ONE_PAGER.read_text()
-    columns = ("amortized", REFIT, "LightGBM", REPEATED)
-    negative_share = 100 * NEGATIVE.mean()
-    rows = {
-        "Forecast error (CRPS, units sold)": ([mean_score[m] for m in columns], 3, "", False),
-        r"Sales inside the $90\%$ interval": (
-            [[share(cells) for cells in planned[m]] for m in columns],
-            1,
-            r"\%",
-            False,
-        ),
-        "Series whose forecast falls with a full shelf": (
-            [None if m == REFIT else per_origin(m, negative_share) for m in columns],
-            1,
-            r"\%",
-            False,
-        ),
-        r"Median rise with a full shelf, plan below $80\%$": (
-            [None if m == REFIT else per_origin(m, low) for m in columns],
-            1,
-            r"\%",
-            True,
-        ),
-    }
-    row_lines = []
-    for label, (values, digits, unit, sign) in rows.items():
-        cells = []
-        for column in values:
-            if column is None:
-                cells.append("not run")
-                continue
-            ends = [number(v, digits, unit, sign=sign) for v in (min(column), max(column))]
-            cells.append(" to ".join(dict.fromkeys(ends)))
-        row_lines.append(f"{label} & {' & '.join(cells)} \\\\")
-        check(f"one-pager: {label}", True, True, row_lines[-1], text=one_pager)
-    prose = re.sub(r"(?s)\\begin\{tikzpicture\}.*?\\end\{tikzpicture\}", "", one_pager)
-    for line in row_lines:
-        prose = prose.replace(line, "")
-    printed_numbers = re.findall(r"\$[^$\n]+\$(?: to \$[^$\n]+\$)?", prose)
+    for label, method in {
+        "Network": "amortized",
+        "Refit": REFIT,
+        "LightGBM": "LightGBM",
+        "Chronos-2": REPEATED,
+    }.items():
+        inside = [share(cells) for cells in planned[method]]
+        ranges = [
+            f"{number(min(values), digits, unit)} to {number(max(values), digits, unit)}"
+            for values, digits, unit in ((mean_score[method], 3, ""), (inside, 1, r"\%"))
+        ]
+        row = f"{label} & {' & '.join(ranges)} \\\\"
+        check(f"one-pager: row of {label}", True, True, row, text=one_pager)
+    # The body: no header, no raw LaTeX, no headings, no line of a div or of an embedded figure.
+    body = re.sub(r"(?s)\A---.*?\n---\n|```\{=latex\}.*?```", "", one_pager)
+    lines = [re.sub(r"^\d\. ", "", line) for line in body.splitlines()]
+    sentences = [
+        sentence
+        for line in lines
+        if line and not line.startswith(("#", ":::", "{{<"))
+        for sentence in re.split(r"(?<=\.) ", plain(line))
+    ]
+    paper = plain(TEXT).lower()
     check(
-        f"one-pager: the other {len(printed_numbers)} numbers and ranges that the paper lacks",
-        [fragment for fragment in printed_numbers if fragment not in TEXT],
+        f"one-pager: the {len(sentences)} sentences that the paper lacks",
+        [s for s in sentences if s.rstrip(".:").lower() not in paper],
         [],
         "title-meta",
         text=one_pager,

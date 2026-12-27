@@ -1,8 +1,9 @@
 ---
 # Render from the repository root:
 #   quarto render docs/one_pager/v1/one-pager-amortized-stockout-numpyro-forecast-v1.qmd
-# The numbers come from the white paper. docs/white_paper/v1/check_numbers.py checks them, and that the PDF has one page.
-# The diagram is the one of the white paper (fig-pipeline), and the figure is embedded from the executed notebook.
+# Every sentence of the body is a sentence of the white paper, at most cut at a clause.
+# docs/white_paper/v1/check_numbers.py checks this and the table, and with --pages that the PDF has one page.
+# The diagram is fig-pipeline of the white paper. The two figures are embedded from the executed notebook.
 title-meta: "Amortized Cold-Start Forecasts of Retail Demand Under Stockouts: One-Pager"
 author-meta: "Juan Orduz"
 format:
@@ -11,19 +12,26 @@ format:
     papersize: a4
     fontsize: 9pt
     geometry:
-      - margin=1.2cm
+      - margin=1.05cm
     pagestyle: empty
     colorlinks: true
     include-in-header:
       text: |
         % An embedded notebook figure carries its size in pixels, so every image takes the width of its container.
         \usepackage{letltxmacro}
+        \usepackage{adjustbox}
         \LetLtxMacro{\originalincludegraphics}{\includegraphics}
         \renewcommand{\includegraphics}[2][]{\originalincludegraphics[width=\linewidth]{#2}}
-        \usepackage[font=small,skip=3pt]{caption}
+        % The bottom row of the figure of the counterfactuals, without its top row and its legend.
+        \newcommand{\onlylifts}{\renewcommand{\includegraphics}[2][]{\adjustbox{trim=0pt {0.085\height} 0pt {0.505\height},clip,width=\linewidth}{\originalincludegraphics{##2}}}}
+        \usepackage[font=small,skip=2pt]{caption}
+        \usepackage[compact]{titlesec}
+        \titleformat*{\section}{\normalsize\bfseries}
+        \titlespacing*{\section}{0pt}{5pt}{1.5pt}
         \usepackage{booktabs,array}
-        \usepackage{enumitem}
-        \setlist{nosep,leftmargin=*}
+        \usepackage{enumitem,multicol}
+        \setlength{\multicolsep}{2pt}\setlength{\columnsep}{4pt}
+        \setlist{nosep,leftmargin=*,labelsep=3pt}
         \usepackage{tikz}
         \usetikzlibrary{positioning,arrows.meta,calc,decorations.pathreplacing}
         \definecolor{C0}{HTML}{2A2EEC}
@@ -37,30 +45,33 @@ format:
           stage/.style={font=\small\itshape},
         }
         \setlength{\parskip}{0pt}
-        % Quarto loads tcolorbox after this text. Less padding in a callout and less room between two.
-        \AtBeginDocument{\tcbset{every box/.append style={top=0.5mm, bottom=0.5mm, boxsep=0.7mm, before skip=0pt, after skip=5pt}}}
+        \setlength{\parindent}{0pt}
+        \setlength{\topsep}{2pt}
+        \linespread{0.97}
+        % Quarto loads tcolorbox after this text. Less padding in the callout.
+        \AtBeginDocument{\tcbset{every box/.append style={top=0.5mm, bottom=0.5mm, boxsep=0.7mm, before skip=0pt, after skip=0pt}}}
 ---
 
 ```{=latex}
-\noindent{\Large\bfseries Amortized Cold-Start Forecasts of Retail Demand Under Stockouts}\hfill{\small Juan Orduz, December 2026}
-\par\vspace{2pt}\hrule\vspace{6pt}
+{\Large\bfseries Amortized Cold-Start Forecasts of Retail Demand Under Stockouts}\hfill{\small Juan Orduz, December 2026 (\href{https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/docs/white_paper/v1/amortized-stockout-numpyro-forecast-v1.pdf}{white paper})}
+\par\vspace{2pt}\hrule\vspace{5pt}
 ```
 
-A retailer needs a forecast for every product that a store starts to sell. A new series has only a few days of sales, and on some of them an empty shelf hides a part of the demand. We take a Bayesian model that separates the demand from the availability of the product, and we compare two ways to compute its **posterior**, which is what we know about a series after we see its sales. The **refit** solves an optimization problem for every batch of new series (stochastic variational inference, SVI). The **network** learns from simulations of the model once per forecast date and then returns the posterior in a single pass (amortized inference). We test both at four forecast dates of [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K), next to LightGBM and Chronos-2. Each date has $800$ series with a long history and $200$ that we treat as new, and we forecast the next $14$ days.
+We study a Bayesian demand model that separates the demand from the availability of a product, and we compare two ways to compute its posterior: a refit with stochastic variational inference (SVI), and amortized inference, in which a neural network trained on simulations of the model returns the posterior in a single pass. Our motivation is the cold-start problem: a retailer needs a forecast for every product that a store starts to sell, when the new series has only a few days of sales and stockouts hide a part of the demand on these days. In a proof of concept at four forecast dates of the [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K) dataset, each with $200$ new series, the forecasts of the network are as accurate as those of the refit. The $800$ **warm** series keep their whole history, and the $200$ **cold** series, drawn at random, are treated as new. A method sees only the last $k$ days of a cold series, its **context**.
 
 ```{=latex}
-\par\vspace{3pt}
+\par\vspace{2pt}
 \begin{center}
 \begin{tikzpicture}[node distance=0.42cm]
-  \node[data] (warm) {$800$ series with a long history};
-  \node[box=C1, right=of warm] (fit) {One model fit (SVI)};
-  \node[box=C0, right=of fit] (prior) {Prior of a new series};
+  \node[data] (warm) {$800$ warm series};
+  \node[box=C1, right=of warm] (fit) {Warm fit (SVI)};
+  \node[box=C0, right=of fit] (prior) {Population prior};
   \node[box=C0, right=of prior] (sim) {Simulated series};
   \node[box=C0, right=of sim] (net) {Network};
-  \node[box=C2, right=of net] (post) {Posterior of the new series};
+  \node[box=C2, right=of net] (post) {Posterior of the cold series};
   \node[box=C2, right=of post] (fc) {Forecast of the next $14$ days};
-  \node[data, below=0.35cm of net] (cold) {A few days of sales};
-  \node[box=C1, dashed, below=0.35cm of post] (refit) {Refit (SVI)};
+  \node[data, below=0.25cm of net] (cold) {Context of a cold series};
+  \node[box=C1, dashed, below=0.25cm of post] (refit) {Refit (SVI)};
   \draw[flow] (warm) -- (fit);
   \draw[flow] (fit) -- (prior);
   \draw[flow] (prior) -- (sim);
@@ -74,95 +85,115 @@ A retailer needs a forecast for every product that a store starts to sell. A new
   \draw[decorate, decoration={brace, amplitude=3pt}] ($(warm.north west)+(0,0.08)$) -- ($(net.north east)+(0,0.08)$) node[midway, above=3pt, stage] {once per forecast date};
   \draw[decorate, decoration={brace, amplitude=3pt}] ($(post.north west)+(0,0.08)$) -- ($(fc.north east)+(0,0.08)$) node[midway, above=3pt, stage] {for every new series};
 \end{tikzpicture}
-
-\vspace{4pt}
-\small
-\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}lllll@{}}
-\toprule
- & Network & Refit & LightGBM & Chronos-2 \\
-\midrule
-Forecast error (CRPS, units sold) & $1.353$ to $1.519$ & $1.367$ to $1.534$ & $1.317$ to $1.796$ & $1.439$ to $1.631$ \\
-Sales inside the $90\%$ interval & $88.8\%$ to $94.1\%$ & $85.6\%$ to $92.6\%$ & $66.6\%$ to $81.5\%$ & $89.8\%$ to $93.1\%$ \\
-Series whose forecast falls with a full shelf & $0.0\%$ & not run & $12.5\%$ to $45.0\%$ & $14.5\%$ to $31.5\%$ \\
-Median rise with a full shelf, plan below $80\%$ & $+15.1\%$ to $+21.6\%$ & not run & $+12.2\%$ to $+15.8\%$ & $+0.3\%$ to $+7.4\%$ \\
-Effects read from the parameters & stockouts, holidays & as the network & none & none \\
-Work per forecast date & $11$ to $12$ minutes & $2$ to $3$ minutes & not timed & not timed \\
-Forecast of $200$ new series & about half a second & about $35$ seconds & not timed & not timed \\
-\bottomrule
-\end{tabular}
-\captionof{table}{Range over the four forecast dates, for the $200$ new series of each date. The CRPS is the error of a whole forecast distribution, so lower is better. The first two rows cover $3$, $7$, $14$ and $28$ days of sales, and the two rows with a full shelf use $28$ days. There, the plan is the mean availability of the last $7$ days, LightGBM is trained on the recorded availability, and we did not run the refit, as it has the model of the network.}
 \end{center}
-\noindent\begin{minipage}[t]{0.51\linewidth}\vspace{0pt}
 ```
 
-{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-scores >}}
+# Interpretability
 
 ```{=latex}
-\captionof{figure}{The forecast error against the days of sales a method sees. In the legend, \texttt{amortized} is the network, \texttt{svi (population prior)} the refit and \texttt{svi (base prior)} a refit with a prior set by hand. An origin is a forecast date.}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.475\linewidth}\vspace{0pt}
+\vspace{-7pt}
+\begin{minipage}[t]{0.24\linewidth}\vspace{0pt}
 ```
 
-::: {.callout-note title="The network can replace the refit"}
-Both use the same model, and their mean errors differ by $1.9\%$ at most. For $200$ new series the network takes about half a second instead of about $35$ seconds. Its training pays off after a few hundred new series when they arrive one at a time, and after a few thousand in batches of $200$.
-:::
+{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-availability-factor >}}
 
-::: {.callout-note title="Most of the gain comes from the other series"}
-The $800$ series with a long history give us the **prior**, which describes a typical series. With $3$ days of sales it lowers the error of the refit by $17\%$ to $20\%$, compared with a prior set by hand. A team that already refits new series can use it without a network.
-:::
+```{=latex}
+\captionof{figure}{The base prior is set by hand, and the population prior is learned from the warm series of the latest forecast date.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.74\linewidth}\vspace{0pt}
+```
 
-::: {.callout-note title="The model forecasts the demand of a full shelf"}
-This is the quantity an order has to cover. When we set the availability to $1$, the forecast of the model never falls, by construction, and its parameters estimate what a stockout costs. LightGBM learns the effect from the data, and it still lowers its forecast for some series with a planned availability above $80\%$.
-:::
+The main idea is to write the expected sales of a day as a product of three terms:
+
+```{=latex}
+\par\vspace{2pt}{\centering$\text{expected sales} = \text{scale} \times \text{availability factor} \times \text{demand}$\par}\vspace{2pt}
+```
+
+Here, the **scale** is what the series sells on an average day, the **demand** is what the series would sell with the product in stock all day (in units of an average day), and the **availability factor** is the share of the demand that the store sells at the availability of the day. At the median of the population prior, a day without stock sells $4.9\%$ of the demand and a day with half availability sells $70.7\%$, whereas under the base prior these numbers are $8.7\%$ and $81.3\%$. In other words, in the fit of the warm series a stockout costs more sales than the base prior assumes.
+
+```{=latex}
+\vspace{3pt}
+```
+
+In the panels of this study the warm fit moves the availability factor and the holiday effect away from the base prior: for a typical series a holiday adds $0.29$ to $0.30$ times the sales of an average day. Hence, for a typical series this study informs the availability factor and the holiday effect, and not the discount and promotion effects.
 
 ```{=latex}
 \end{minipage}
-\par\vspace{5pt}\noindent\begin{minipage}[t]{0.325\linewidth}\vspace{0pt}
 ```
 
-::: {.callout-warning title="Do not set safety stocks yet"}
-After $3$ days of sales the $90\%$ intervals of the network are too wide. After $28$ days they contain only $26.4\%$ to $56.5\%$ of the sales on the days with an availability below one half. Overall, $1.0\%$ to $8.7\%$ of the sales are above them, where we expect $5\%$.
-:::
+# Counterfactuals
+
+Because the model states how the availability acts on the sales, it can also answer what-if questions, such as how much a series would sell with a full shelf on every day. We do not know on which forecast days the shelf will be empty. Therefore, every method receives a plan, which is the mean availability over the last $7$ days of the context. We define the **lift** of a series as the relative change of its expected sales over the $14$ days when we go from the plan to full availability.
 
 ```{=latex}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.325\linewidth}\vspace{0pt}
+\par\vspace{3pt}
+\begin{center}\begin{minipage}{0.81\linewidth}\onlylifts
+{\small\bfseries\hspace*{0.208\linewidth}\clap{Network}\hspace*{0.312\linewidth}\clap{LightGBM}\hspace*{0.312\linewidth}\clap{Chronos-2}}\par
 ```
 
-::: {.callout-warning title="No single most accurate method"}
-The network is better than LightGBM at two of the four dates and undecided at the other two. When we resample the products instead of the series, it is better at none. It is better than Chronos-2 at three dates, but not at the earliest one.
-:::
+{{< embed ../../../notebooks/amortized_cold_start.ipynb#white-paper-counterfactual >}}
 
 ```{=latex}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.325\linewidth}\vspace{0pt}
+\end{minipage}\end{center}
+\vspace{-2pt}
+\captionof{figure}{The lift of each cold series at the four dates, with $28$ days of context. For LightGBM, we use the model trained on the recorded availability.}
 ```
 
-::: {.callout-warning title="The study has limits"}
-The new series are best sellers, not real launches. No date is an untouched test set, and LightGBM is not tuned. The data does not record the demand, so we cannot score a forecast for a full shelf. The refit approximates the posterior too.
-:::
+The lift of the network is never negative, as its availability factor rises with the availability, so the sign holds by construction for every series with a positive demand. LightGBM learns its sign from the data instead, and it still lowers its forecast for $12.5\%$ to $45.0\%$ of the series, all of them with a plan above $80\%$. None of these forecasts falls by more than $3.1\%$. Chronos-2 raises its forecast much less than the other two methods.
 
 ```{=latex}
-\end{minipage}
-\par\vspace{6pt}\noindent\begin{minipage}[t]{0.45\linewidth}\vspace{0pt}
-{\normalsize\bfseries Conclusions}\par\vspace{2pt}
+\par\vspace{2pt}
+\begin{minipage}[t]{0.63\linewidth}\vspace{0pt}
 ```
 
-The model with amortized inference is a very good candidate for cold-start forecasts, as it is fast for every new series and a decision does not have to rely on a black box. We would not choose a method on accuracy alone, as an order is a decision about the availability. We recommend one fit and one training per forecast date, when the date brings enough new series to pay back the training. For more details, see the [white paper](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/docs/white_paper/v1/amortized-stockout-numpyro-forecast-v1.pdf).
+# Accuracy and Cost
+
+The prior matters more than the inference method: the SVI fit learns it from the series with a long history, and with three days of sales it lowers the forecast error of the refit by $17\%$ to $20\%$. No method is the most accurate at every forecast date. With the series resampled, the network is better than LightGBM at two of the four dates and undecided at the other two, and it is better than Chronos-2 at three dates but not at the earliest one. With the products resampled, it is better than LightGBM at none. After $11$ to $12$ minutes of work per forecast date (one SVI fit and the training of the network), a batch of $200$ series takes about half a second instead of about $35$ seconds.
 
 ```{=latex}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.52\linewidth}\vspace{0pt}
-{\normalsize\bfseries Next Steps}\par\vspace{2pt}
+\vspace{5pt}
+```
+
+# Conclusions and Next Steps
+
+The model with amortized inference is a very good candidate for cold-start forecasts, as it is fast once a forecast date brings a few hundred new series and a decision does not have to rely on a black box. Hence, we would not choose between these methods on accuracy alone, as an order is a decision about the availability. As next steps, we plan the following:
+
+```{=latex}
+\begin{multicols}{2}\raggedright
 ```
 
 1. Run the study on all $50{,}000$ series.
-2. Train one network for several forecast dates.
-3. Compare it with a network trained with [`pymc-pfn-core`](https://github.com/pymc-labs/pymc-pfn-core) on a prior written by hand.
-4. Simulate sales that are never negative and stockouts that depend on the demand.
-5. Hold out whole products and tune LightGBM at every date.
-6. Add the price as an input to get each series' price elasticity.
+2. Train one network for several origins.
+3. Compare the network with one trained with [`pymc-pfn-core`](https://github.com/pymc-labs/pymc-pfn-core).
+4. Bring the simulator closer to the data.
+5. Run harder tests, such as holding out whole products.
+6. Add the price as an input of the model.
+
+```{=latex}
+\end{multicols}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.355\linewidth}\vspace{4pt}
+\centering\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Score & Sales inside the \\
+ & (CRPS, units) & $90\%$ interval \\
+\midrule
+Network & $1.353$ to $1.519$ & $88.8\%$ to $94.1\%$ \\
+Refit & $1.367$ to $1.534$ & $85.6\%$ to $92.6\%$ \\
+LightGBM & $1.317$ to $1.796$ & $66.6\%$ to $81.5\%$ \\
+Chronos-2 & $1.439$ to $1.631$ & $89.8\%$ to $93.1\%$ \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Average over $3$, $7$, $14$ and $28$ days of context (range over the four dates). A lower score is better.}
+\vspace{5pt}
+\normalsize\raggedright
+```
+
+::: {.callout-warning title="Limits of the study"}
+The forecast intervals are not calibrated. They are close to $90\%$ overall, but too wide with a short context, and they miss on the days with a stockout, so they are not yet good enough to set a safety stock. The cold series are best sellers seen through a short window, not actual product launches. We check a single intervention, the availability, and we cannot score its forecasts, as the dataset does not record the demand.
+:::
 
 ```{=latex}
 \end{minipage}
