@@ -212,7 +212,7 @@ def run_small_study(
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(directory)
-        patch.setattr(run, "load_raw", raw.lazy)
+        patch.setattr(run, "load_raw_dataset", raw.lazy)
         patch.setattr(run, "load_chronos", EchoPipeline)
         patch.setattr(run, "current_commit", lambda: "test")
         patch.setattr(run, "JAX_WORKERS", 1)

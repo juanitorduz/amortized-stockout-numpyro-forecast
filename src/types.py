@@ -40,7 +40,7 @@ Dynamics = Literal["fitted", "base"]
 """How `src.inference.population_prior()` treats the dynamics coordinates."""
 
 Verdict = Literal["better", "not worse", "worse", "undecided"]
-"""The outcome of comparing a method with a reference (see `src.evaluation.verdict()`)."""
+"""The outcome of comparing a method with a reference (see `src.evaluation.comparison_verdict()`)."""
 
 
 class PanelArrays(NamedTuple):

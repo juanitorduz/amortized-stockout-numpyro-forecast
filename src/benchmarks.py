@@ -11,9 +11,9 @@ clipped at zero and the quantiles of a row are sorted, so they do not cross.
 - `fit_lightgbm()` and `lightgbm_quantiles()`: one pooled LightGBM quantile
   model per level and forecast day through
   [mlforecast](https://nixtlaverse.nixtla.io/mlforecast), trained on the warm
-  series once and used for every set of inputs ahead. `lightgbm_rows()` builds
-  its training rows and `lightgbm_crossed_share()` measures what the sorting
-  of the quantiles repairs.
+  series once and used for every set of inputs ahead. `lightgbm_training_rows()`
+  builds its training rows and `lightgbm_crossed_share()` measures what the
+  sorting of the quantiles repairs.
 - `chronos_quantiles()`: [Chronos-2](https://github.com/amazon-science/chronos-forecasting)
   without training, with or without the inputs and the warm series.
 - `population_quantiles()`: the sales of the warm series on the same weekday, a
@@ -79,7 +79,7 @@ def empty_forecast() -> pl.DataFrame:
     return pl.DataFrame(schema={**schema, **dict.fromkeys(QUANTILE_COLUMNS, pl.Float64)})
 
 
-def check_ahead(ahead: pl.DataFrame) -> None:
+def check_sales_ahead_are_hidden(ahead: pl.DataFrame) -> None:
     """Check that the inputs of the forecast days come without the sales of those days.
 
     Parameters
@@ -97,7 +97,7 @@ def check_ahead(ahead: pl.DataFrame) -> None:
         raise ValueError(msg)
 
 
-def check_same_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
+def check_ahead_covers_warm_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
     """Check that the inputs ahead cover the warm series and no other series.
 
     Parameters
@@ -117,7 +117,7 @@ def check_same_series(train: pl.DataFrame, ahead: pl.DataFrame) -> None:
         raise ValueError(msg)
 
 
-def quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
+def clip_and_sort_quantiles(frame: pl.DataFrame, method: str) -> pl.DataFrame:
     """Clip the quantile columns at zero, sort them within each row and label the method.
 
     Parameters
@@ -144,7 +144,7 @@ def quantile_frame(frame: pl.DataFrame, method: str) -> pl.DataFrame:
     )
 
 
-def validated(frame: pl.DataFrame) -> pl.DataFrame:
+def sort_and_validate_forecast(frame: pl.DataFrame) -> pl.DataFrame:
     """Sort a forecast by method, series and day and validate it.
 
     Parameters
@@ -165,7 +165,7 @@ def validated(frame: pl.DataFrame) -> pl.DataFrame:
     return ForecastSchema.validate(frame.sort(Column.METHOD, Column.UNIQUE_ID, Column.DS))
 
 
-def interval_column(model: str, quantile: float) -> str:
+def statsforecast_interval_column(model: str, quantile: float) -> str:
     """Name the statsforecast column that holds a quantile level.
 
     The lower bound of the central interval of level ``L`` percent is the
@@ -190,7 +190,7 @@ def interval_column(model: str, quantile: float) -> str:
     return f"{model}-{side}-{round(abs(200 * quantile - 100))}"
 
 
-def local_models(k: int) -> dict[str, Any]:
+def statsforecast_models(k: int) -> dict[str, Any]:
     """Return the statsforecast models that give a predictive distribution from ``k`` days.
 
     Parameters
@@ -271,14 +271,14 @@ def statsforecast_quantiles(
 
     history = context.select(Column.UNIQUE_ID, Column.DS, Column.Y)
     frames = [empty_forecast()]
-    for name, model in local_models(context[Column.DS].n_unique()).items():
+    for name, model in statsforecast_models(context[Column.DS].n_unique()).items():
         forecaster = StatsForecast(models=[model], freq="1d", n_jobs=n_jobs)
         raw = cast("pl.DataFrame", forecaster.forecast(df=history, h=horizon, level=list(LEVELS)))
         quantiles = raw.select(
             Column.UNIQUE_ID,
             Column.DS,
             *[
-                pl.col(interval_column(name, quantile)).alias(column)
+                pl.col(statsforecast_interval_column(name, quantile)).alias(column)
                 for quantile, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True)
             ],
         )
@@ -295,11 +295,11 @@ def statsforecast_quantiles(
         if not (quantiles[QUANTILE_COLUMNS[-1]] > quantiles[QUANTILE_COLUMNS[0]]).any():
             msg = f"{name} returned no interval with a width from {days} context days"
             raise ValueError(msg)
-        frames.append(quantile_frame(quantiles, name))
-    return validated(pl.concat(frames))
+        frames.append(clip_and_sort_quantiles(quantiles, name))
+    return sort_and_validate_forecast(pl.concat(frames))
 
 
-def with_inputs(
+def add_input_leads_and_lags(
     frame: pl.DataFrame, horizon: int, k: int, plan_days: int | None = None
 ) -> pl.DataFrame:
     """Give each row the inputs of the days from its own on, and the availability before it.
@@ -362,7 +362,7 @@ def with_inputs(
     )
 
 
-def lightgbm_rows(
+def lightgbm_training_rows(
     train: pl.DataFrame, ahead: pl.DataFrame, *, k: int, information: Information
 ) -> pl.DataFrame:
     """Build the training rows of `fit_lightgbm()`: the sales and the inputs a forecast reads.
@@ -413,8 +413,8 @@ def lightgbm_rows(
         If ``ahead`` holds sales, does not cover the series of ``train``, or
         starts on or before the last day of ``train``.
     """
-    check_ahead(ahead)
-    check_same_series(train, ahead)
+    check_sales_ahead_are_hidden(ahead)
+    check_ahead_covers_warm_series(train, ahead)
     origin = ahead.select(pl.col(Column.DS).min()).item()
     if train.select(pl.col(Column.DS).max()).item() >= origin:
         msg = "train must end before the first day of ahead"
@@ -422,7 +422,7 @@ def lightgbm_rows(
     columns = [Column.UNIQUE_ID, Column.DS, Column.Y, *COVARIATES]
     days = pl.concat([train.select(columns), ahead.select(columns)])
     plan_days = min(k, PLAN_WINDOW) if information == "planned" else None
-    return with_inputs(days, ahead[Column.DS].n_unique(), k, plan_days).filter(
+    return add_input_leads_and_lags(days, ahead[Column.DS].n_unique(), k, plan_days).filter(
         pl.col(Column.DS) < origin
     )
 
@@ -450,7 +450,7 @@ def fit_lightgbm(
     - the availability of the same days, in the same two forms;
     - the weekday of ``t``;
     - the availability and the four regression features of the days ``t`` to
-      ``t + horizon - 1`` (the lead columns of `lightgbm_rows()`).
+      ``t + horizon - 1`` (the lead columns of `lightgbm_training_rows()`).
 
     The model of forecast day ``j`` learns the sales of day ``t + j`` from that
     row, and of the availability leads it reads only the one of day ``t + j``.
@@ -524,7 +524,7 @@ def fit_lightgbm(
         lag_transforms=rolling_mean,
         date_features=["weekday"],
     )
-    rows = lightgbm_rows(train, ahead, k=k, information=information)
+    rows = lightgbm_training_rows(train, ahead, k=k, information=information)
     horizon = ahead[Column.DS].n_unique()
     features, sales = forecaster.preprocess(
         rows, static_features=[], max_horizon=horizon, return_X_y=True
@@ -541,7 +541,9 @@ def fit_lightgbm(
     return LightGBMFit(forecaster=forecaster, context_days=k)
 
 
-def lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame) -> pl.DataFrame:
+def lightgbm_raw_quantiles(
+    model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame
+) -> pl.DataFrame:
     """Predict the quantile columns as the models give them: neither clipped nor sorted.
 
     Parameters
@@ -567,7 +569,7 @@ def lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame)
         If ``ahead`` holds sales, or if the number of context days or of
         forecast days differs from the one the model was fitted for.
     """
-    check_ahead(ahead)
+    check_sales_ahead_are_hidden(ahead)
     k, horizon = context[Column.DS].n_unique(), ahead[Column.DS].n_unique()
     fitted = (model.context_days, model.forecaster.ts.max_horizon)
     if (k, horizon) != fitted:
@@ -577,7 +579,7 @@ def lightgbm_raw(model: LightGBMFit, context: pl.DataFrame, ahead: pl.DataFrame)
         )
         raise ValueError(msg)
     origin = ahead.select(pl.col(Column.DS).min()).item()
-    cold = with_inputs(pl.concat([context, ahead]), horizon, k)
+    cold = add_input_leads_and_lags(pl.concat([context, ahead]), horizon, k)
     return model.forecaster.predict(
         h=horizon,
         new_df=cold.filter(pl.col(Column.DS) < origin),
@@ -619,10 +621,12 @@ def lightgbm_quantiles(
         If ``ahead`` holds sales, or if the number of context days or of
         forecast days differs from the one the model was fitted for.
     """
-    check_ahead(ahead)
+    check_sales_ahead_are_hidden(ahead)
     if model is None or context.height == 0:
         return empty_forecast()
-    return validated(quantile_frame(lightgbm_raw(model, context, ahead), Method.LIGHTGBM))
+    return sort_and_validate_forecast(
+        clip_and_sort_quantiles(lightgbm_raw_quantiles(model, context, ahead), Method.LIGHTGBM)
+    )
 
 
 def lightgbm_crossed_share(
@@ -653,7 +657,7 @@ def lightgbm_crossed_share(
         If ``ahead`` holds sales, or if the number of context days or of
         forecast days differs from the one the model was fitted for.
     """
-    raw = lightgbm_raw(model, context, ahead)
+    raw = lightgbm_raw_quantiles(model, context, ahead)
     crossed = pl.any_horizontal(
         [pl.col(low) > pl.col(high) for low, high in pairwise(QUANTILE_COLUMNS)]
     )
@@ -677,7 +681,7 @@ def load_chronos() -> Any:
     )
 
 
-def interleave(cold: pl.DataFrame, warm: pl.DataFrame) -> pl.DataFrame:
+def interleave_cold_and_warm_series(cold: pl.DataFrame, warm: pl.DataFrame) -> pl.DataFrame:
     """Stack two sets of series with the series of the first spread evenly among the second.
 
     Chronos-2 fills its batches in the order of the series and shares
@@ -782,7 +786,7 @@ def chronos_quantiles(
         ``train``, or if it does not cover the series of ``train`` on the
         dates of ``ahead``.
     """
-    check_ahead(ahead)
+    check_sales_ahead_are_hidden(ahead)
     if train is not None and not covariates:
         msg = "train requires covariates=True"
         raise ValueError(msg)
@@ -805,14 +809,14 @@ def chronos_quantiles(
             )
             method = Method.CHRONOS_REPEATED
         else:
-            check_ahead(train_ahead)
-            check_same_series(warm, train_ahead)
+            check_sales_ahead_are_hidden(train_ahead)
+            check_ahead_covers_warm_series(warm, train_ahead)
             if not train_ahead[Column.DS].unique().sort().equals(ahead[Column.DS].unique().sort()):
                 msg = "train_ahead must hold the dates of ahead"
                 raise ValueError(msg)
             warm_future = train_ahead
             method = Method.CHRONOS_AHEAD
-        past = interleave(past, warm.select(past.columns))
+        past = interleave_cold_and_warm_series(past, warm.select(past.columns))
         future = pl.concat([future, warm_future.select(future.columns)])
     raw = pipeline.predict_df(
         past.to_pandas(),
@@ -830,7 +834,7 @@ def chronos_quantiles(
         context.select(Column.UNIQUE_ID).unique(), on=Column.UNIQUE_ID
     )
     renamed = forecast.rename(dict(zip(map(str, QUANTILES), QUANTILE_COLUMNS, strict=True)))
-    return validated(quantile_frame(renamed, method))
+    return sort_and_validate_forecast(clip_and_sort_quantiles(renamed, method))
 
 
 def population_quantiles(
@@ -864,7 +868,7 @@ def population_quantiles(
     ValueError
         If ``ahead`` holds sales.
     """
-    check_ahead(ahead)
+    check_sales_ahead_are_hidden(ahead)
     origin = pl.lit(ahead.select(pl.col(Column.DS).min()).item())
     weekday = pl.col(Column.DS).dt.weekday().alias("weekday")
     recent = train.filter(
@@ -875,4 +879,4 @@ def population_quantiles(
         for quantile, column in zip(QUANTILES, QUANTILE_COLUMNS, strict=True)
     )
     forecast = ahead.select(Column.UNIQUE_ID, Column.DS, weekday).join(by_weekday, on="weekday")
-    return validated(quantile_frame(forecast, Method.POPULATION))
+    return sort_and_validate_forecast(clip_and_sort_quantiles(forecast, Method.POPULATION))

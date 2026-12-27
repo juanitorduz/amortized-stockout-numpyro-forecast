@@ -8,10 +8,10 @@ import pytest
 from numpyro_forecast.metrics import crps_empirical
 
 from src.evaluation import (
+    comparison_verdict,
     paired_bootstrap,
     quantile_forecast,
     score_forecasts,
-    verdict,
 )
 from src.names import QUANTILE_COLUMNS, QUANTILES
 from src.types import Comparison
@@ -226,4 +226,4 @@ def test_verdict_follows_the_rule_with_a_two_percent_margin(
     low: float, high: float, expected: str
 ) -> None:
     comparison = Comparison(difference=(low + high) / 2, low=low, high=high, reference=10.0)
-    assert verdict(comparison) == expected
+    assert comparison_verdict(comparison) == expected

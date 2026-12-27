@@ -609,7 +609,7 @@ check(
     "margin of the verdict",
     float(
         found(
-            r"def verdict\(comparison: Comparison, margin: float = ([0-9.]+)\)",
+            r"def comparison_verdict\(comparison: Comparison, margin: float = ([0-9.]+)\)",
             Path("src/evaluation.py").read_text(),
         )
     ),

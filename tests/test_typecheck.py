@@ -30,7 +30,7 @@ def _amortizer() -> None:
 
 def _evaluation() -> None:
     comparison = types.Comparison(0.0, 0.0, 0.0, 1.0)
-    evaluation.verdict(comparison, margin="2%")  # ty: ignore[invalid-argument-type]
+    evaluation.comparison_verdict(comparison, margin="2%")  # ty: ignore[invalid-argument-type]
 
 
 def _benchmarks() -> None:

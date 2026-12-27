@@ -23,6 +23,7 @@ The package is glue around libraries. Before you write a function, check that no
 
 - **Array layout:** time at axis `-2`, the series axis at `-1`, batch axes to the left. Sales are `(time, series)`; the model inputs are `(input, time, series)` in the order of `src.names.INPUTS`.
 - **Functional style:** plain functions and `NamedTuple` containers, no class hierarchy, no global state. The model is one module-level function `(covariates, data=None, *, prior, scale=None)`; bind `prior` and `scale` with `functools.partial`.
+- **Function names:** a name says what the function does and to what, so that a call reads without the docstring (`sort_and_validate_forecast`, `panel_to_arrays`). A word that fits any module (`validated`, `label`) needs its object.
 - **`rng_key` first:** every function that consumes JAX randomness takes `rng_key` as its first parameter, required and positional.
 - **JAX first:** write the array code of `src/` with `jax.numpy`, and use `jax.jit` and `jax.vmap` on small functions in place of a Python loop over arrays of one shape. Convert to NumPy once, where polars, BayesFlow or a file takes the array. The numbers of the study stay the same bit for bit, and `jit`, `vmap` or `jnp.arcsinh` can change the last bit. Compare the new code with the sets stored in `outputs/` by exact equality before you adopt it, and where the bits change keep the old operation with a line that says why (see `network_inputs` and `simulate_training_set`).
 - **No nested functions.** The import hook decorates a nested function again on every call, and a decorated nested function cannot be pickled for joblib. Use a module-level function and `functools.partial`.
@@ -133,7 +134,7 @@ Four mechanical rules hold everywhere:
 
 - Define every symbol in prose before its display formula, and the estimand before the estimator.
 - One letter means one thing: $k$ is the context length everywhere. The indices show how a symbol varies ($\rho_s$ differs by series). Use the notation of the field and relate it to the notation of the key reference.
-- Write the data generating process of every model as a LaTeX block, and tie each formula to the code that implements it: `src/model.py`, `panel_model`, the transforms in `unpack`, the links in `LINKS`.
+- Write the data generating process of every model as a LaTeX block, and tie each formula to the code that implements it: `src/model.py`, `panel_model`, the transforms in `unpack_series_parameters`, the links in `LINKS`.
 - Put integrals and multi-step derivations in display math, one formula per line, with no blank line inside an `align*` block.
 - Write distributions as `\text{Normal}` (also `\text{LogNormal}`, `\text{MultivariateNormal}`). Use `\text{E}` for expectations, `\text{P}` for probabilities, `\perp` for independence and `\mid` for conditioning.
 - Add a short remark for a natural variant of a formula.

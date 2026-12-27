@@ -16,10 +16,10 @@ The pieces:
 
 - `simulate_windows()` draws parameters and a sales window from the model with
   NumPyro's ``Predictive``, under the real inputs of warm series.
-- `draw_inputs()` chooses the warm series whose inputs a simulated window gets.
+- `draw_warm_inputs()` chooses the warm series whose inputs a simulated window gets.
 - `network_inputs()` lays a window out for the network, the same way for a
   simulated and for a real series: one row per day, left-padded to ``k_max``
-  rows, with a mask of the observed rows. `lay_out()` is its jitted part.
+  rows, with a mask of the observed rows. `lay_out_windows()` is its jitted part.
 - `build_workflow()` assembles a ``bayesflow.BasicWorkflow``: a recurrent
   summary network that skips the padded rows through BayesFlow's
   ``summary_mask``, and a coupling flow.
@@ -36,7 +36,7 @@ import numpy as np
 from jax import random
 from jaxtyping import Array, Bool, Float, PRNGKeyArray, Shaped
 
-from src.model import end_of_window, simulate
+from src.model import move_state_to_window_end, simulate_panel
 from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
 from src.types import MultivariateNormalPrior, Windows
 
@@ -70,14 +70,14 @@ def simulate_windows(
     """
     draw = {
         name: np.asarray(value[0])
-        for name, value in simulate(rng_key, inputs, prior=prior).items()
+        for name, value in simulate_panel(rng_key, inputs, prior=prior).items()
     }
-    theta = end_of_window(draw[Site.U], draw[Site.LEVEL][:k], draw[Site.SLOPE][:k])
+    theta = move_state_to_window_end(draw[Site.U], draw[Site.LEVEL][:k], draw[Site.SLOPE][:k])
     return Windows(theta=theta, sales=draw[Site.OBS][:k], future=draw[Site.OBS][k:])
 
 
 @partial(jax.jit, static_argnames="k_max")
-def lay_out(
+def lay_out_windows(
     asinh_sales: Float[Array, " k series"], inputs: Float[Array, " inputs k series"], *, k_max: int
 ) -> tuple[Float[Array, " series k_max channels"], Bool[Array, " series k_max"]]:
     """Stack the channels of context windows, pad them at the start and mark the observed rows.
@@ -147,11 +147,11 @@ def network_inputs(
         msg = f"a context window needs between 1 and {k_max} days, got {k}"
         raise ValueError(msg)
     # The arcsinh of JAX differs from the one of NumPy in the last bit, which the networks read.
-    context, observed = lay_out(np.arcsinh(sales), inputs, k_max=k_max)
+    context, observed = lay_out_windows(np.arcsinh(sales), inputs, k_max=k_max)
     return np.asarray(context), np.asarray(observed)
 
 
-def draw_inputs(
+def draw_warm_inputs(
     rng_key: PRNGKeyArray, inputs: Float[Array, " inputs time warm"], *, num_series: int
 ) -> tuple[PRNGKeyArray, Float[Array, " inputs time series"]]:
     """Draw warm series with replacement and return their inputs.
@@ -220,7 +220,7 @@ def simulate_training_set(
     """
     lengths = sorted(priors)
     k_max = lengths[-1]
-    draw = jax.jit(jax.vmap(partial(draw_inputs, num_series=num_per_k), in_axes=(0, None)))
+    draw = jax.jit(jax.vmap(partial(draw_warm_inputs, num_series=num_per_k), in_axes=(0, None)))
     keys, drawn = draw(random.split(rng_key, len(lengths)), inputs[:, -k_max:])
     theta: list[Float[np.ndarray, " num_per_k dim"]] = []
     context: list[Float[np.ndarray, " num_per_k k_max channels"]] = []
@@ -304,7 +304,7 @@ def build_workflow(
     )
 
 
-def train(
+def train_workflow(
     workflow: bf.BasicWorkflow,
     training: Mapping[str, Shaped[np.ndarray, " n_training ..."]],
     validation: Mapping[str, Shaped[np.ndarray, " n_validation ..."]],
@@ -397,7 +397,7 @@ def forecast_from_draws(
     numpy.ndarray
         Sales draws in sale units, shape ``(draws, horizon, series)``.
     """
-    return np.asarray(simulate(rng_key, inputs, u=jnp.swapaxes(theta, 0, 1))[Site.OBS])
+    return np.asarray(simulate_panel(rng_key, inputs, u=jnp.swapaxes(theta, 0, 1))[Site.OBS])
 
 
 def demand_level(theta: Float[np.ndarray, " *batch dim"]) -> Float[np.ndarray, " *batch"]:

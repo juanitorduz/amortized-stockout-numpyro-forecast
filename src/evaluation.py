@@ -144,7 +144,7 @@ def score_forecasts(forecasts: pl.DataFrame, actuals: pl.DataFrame) -> pl.DataFr
     )
 
 
-def mean_of_sums(
+def mean_from_cluster_sums(
     sums: Float[np.ndarray, " *resamples clusters"],
     counts: Float[np.ndarray, " *resamples clusters"],
     axis: int = -1,
@@ -242,7 +242,7 @@ def paired_bootstrap(
     difference, cells = clusters["difference"].to_numpy(), clusters["cells"].to_numpy()
     interval = bootstrap(
         (difference, cells),
-        mean_of_sums,
+        mean_from_cluster_sums,
         paired=True,
         vectorized=True,
         n_resamples=n_resamples,
@@ -258,7 +258,7 @@ def paired_bootstrap(
     )
 
 
-def verdict(comparison: Comparison, margin: float = 0.02) -> Verdict:
+def comparison_verdict(comparison: Comparison, margin: float = 0.02) -> Verdict:
     """Classify a comparison with the rule fixed before the study was run.
 
     Parameters

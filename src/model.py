@@ -170,7 +170,7 @@ def base_prior(log_scale: tuple[float, float] | None = None) -> MultivariateNorm
     return MultivariateNormalPrior(loc=loc, scale_tril=np.diag(scale))
 
 
-def coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
+def select_coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *batch"]:
     """Return the coordinate of ``u`` with the given name.
 
     Parameters
@@ -188,7 +188,7 @@ def coordinate(u: Float[Array, " *batch dim"], name: str) -> Float[Array, " *bat
     return u[..., COORDINATES.index(name)]
 
 
-def unpack(
+def unpack_series_parameters(
     u: Float[Array, " *batch dim"], scale: Float[Array | np.ndarray, " *batch"] | None = None
 ) -> SeriesParameters:
     """Map the unconstrained vector of each series to its named parameters.
@@ -212,21 +212,23 @@ def unpack(
     effects = COORDINATES.index(EFFECT_COORDINATES[0])
     return SeriesParameters(
         scale=jnp.asarray(scale),
-        level=coordinate(u, Coordinate.LEVEL),
-        slope=coordinate(u, Coordinate.SLOPE),
-        drift_scale=POSITIVE(coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
-        slope_damping=UNIT_INTERVAL(coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
-        slope_scale=POSITIVE(coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
-        availability_curvature=POSITIVE(coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)),
-        floor=UNIT_INTERVAL(coordinate(u, Coordinate.LOGIT_FLOOR)),
-        sigma=POSITIVE(coordinate(u, Coordinate.LOG_SIGMA)),
-        noise_loading=POSITIVE(coordinate(u, Coordinate.LOG_NOISE_LOADING)),
+        level=select_coordinate(u, Coordinate.LEVEL),
+        slope=select_coordinate(u, Coordinate.SLOPE),
+        drift_scale=POSITIVE(select_coordinate(u, Coordinate.LOG_DRIFT_SCALE)),
+        slope_damping=UNIT_INTERVAL(select_coordinate(u, Coordinate.LOGIT_SLOPE_DAMPING)),
+        slope_scale=POSITIVE(select_coordinate(u, Coordinate.LOG_SLOPE_SCALE)),
+        availability_curvature=POSITIVE(
+            select_coordinate(u, Coordinate.LOG_AVAILABILITY_CURVATURE)
+        ),
+        floor=UNIT_INTERVAL(select_coordinate(u, Coordinate.LOGIT_FLOOR)),
+        sigma=POSITIVE(select_coordinate(u, Coordinate.LOG_SIGMA)),
+        noise_loading=POSITIVE(select_coordinate(u, Coordinate.LOG_NOISE_LOADING)),
         weekly=jnp.asarray(ZERO_SUM(u[..., weekly : weekly + DAYS_PER_WEEK - 1])),
         effects=u[..., effects : effects + len(FEATURES)],
     )
 
 
-def end_of_window(
+def move_state_to_window_end(
     u: Float[np.ndarray, " *batch series dim"],
     level: Float[np.ndarray, " *batch time series"],
     slope: Float[np.ndarray, " *batch time series"],
@@ -342,7 +344,7 @@ def panel_model(
     centered = numpyro.sample(Site.CENTERED_DRIFT, dist.Uniform(0.0, 1.0))
     with numpyro.plate(Plate.SERIES, covariates.shape[-1], dim=-1):
         population = dist.MultivariateNormal(prior.loc, scale_tril=prior.scale_tril)
-        theta = unpack(jnp.asarray(numpyro.sample(Site.U, population)), scale)
+        theta = unpack_series_parameters(jnp.asarray(numpyro.sample(Site.U, population)), scale)
         drift = innovations(
             h,
             Site.DRIFT,
@@ -372,7 +374,7 @@ def panel_model(
     )
 
 
-def simulate(
+def simulate_panel(
     rng_key: PRNGKeyArray,
     covariates: Float[ArrayLike, " inputs duration series"],
     *,

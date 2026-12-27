@@ -15,9 +15,9 @@ for the cold-start study:
   the days ahead under one of two information sets.
 
 The panel is a long polars frame with the Nixtla column names (``unique_id``,
-``ds``, ``y``), so the benchmark libraries read it as is. `to_arrays()` turns it
-into the dense arrays the NumPyro model reads: sales as ``(time, series)`` and
-the model inputs as ``(input, time, series)``.
+``ds``, ``y``), so the benchmark libraries read it as is. `panel_to_arrays()`
+turns it into the dense arrays the NumPyro model reads: sales as
+``(time, series)`` and the model inputs as ``(input, time, series)``.
 """
 
 from datetime import date, timedelta
@@ -49,7 +49,7 @@ LAUNCH_DATE = date(2024, 4, 27)
 """First day of the panel-wide launch step (see the fresh retail stockout example)."""
 
 
-def load_raw() -> pl.LazyFrame:
+def load_raw_dataset() -> pl.LazyFrame:
     """Download the training split (cached by ``huggingface_hub``) and scan it lazily.
 
     Returns
@@ -139,7 +139,7 @@ def build_panel(
     Parameters
     ----------
     raw
-        The raw frame of `load_raw()`.
+        The raw frame of `load_raw_dataset()`.
     n_series
         Number of series to keep, ranked by total sales over the first
         ``t_train`` days.
@@ -293,7 +293,7 @@ def inputs_ahead(
     )
 
 
-def to_arrays(panel: pl.DataFrame) -> PanelArrays:
+def panel_to_arrays(panel: pl.DataFrame) -> PanelArrays:
     """Pivot a panel or a window into the dense arrays the model reads.
 
     Parameters
