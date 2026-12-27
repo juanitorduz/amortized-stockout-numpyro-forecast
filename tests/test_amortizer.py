@@ -1,9 +1,13 @@
 """Tests for the simulated windows, the network inputs and the amortized posterior."""
 
+from functools import partial
+
 import bayesflow as bf
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import random
+from numpyro.infer import Predictive
 
 from src.amortizer import (
     build_workflow,
@@ -15,7 +19,7 @@ from src.amortizer import (
     simulate_windows,
     train,
 )
-from src.model import base_prior
+from src.model import base_prior, end_of_window, panel_model
 from src.names import INPUTS, TARGETS
 from src.types import MultivariateNormalPrior
 
@@ -121,6 +125,31 @@ def test_training_set_uses_the_inputs_of_the_last_k_days_of_a_warm_series(
     window = simulated["context"][row, K_MAX - 4 :, 1:]
     last_days = warm[:, -4:, :].transpose(2, 1, 0)
     assert any(np.allclose(window, candidate) for candidate in last_days)
+
+
+def test_training_set_is_bit_for_bit_one_model_call_per_context_length() -> None:
+    """A ``jit`` or a ``vmap`` of the simulation, or the arcsinh of JAX, rounds differently.
+
+    XLA rounds a batch of windows as it rounds one window when the batch is small, so the test
+    needs the 256 series.
+    """
+    num_per_k, warm = 256, _inputs(20, 9)
+    priors = {k: base_prior(log_scale=(0.5 * k, 0.05)) for k in range(1, K_MAX + 1)}
+    training = simulate_training_set(random.PRNGKey(0), warm, priors, num_per_k=num_per_k)
+
+    for k, key in zip(priors, random.split(random.PRNGKey(0), K_MAX), strict=True):
+        key_series, key_simulate = random.split(key)
+        series = np.asarray(random.choice(key_series, warm.shape[-1], (num_per_k,)))
+        window = warm[:, -k:][:, :, series]
+        model = partial(panel_model, prior=priors[k])
+        draws = Predictive(model, num_samples=1, parallel=True)(key_simulate, jnp.asarray(window))
+        u, level, slope, sales = (np.asarray(draws[n][0]) for n in ("u", "level", "slope", "obs"))
+        rows = training["k"] == k
+        context = training["context"][rows][:, -k:]
+
+        np.testing.assert_array_equal(training["theta"][rows], end_of_window(u, level, slope))
+        np.testing.assert_array_equal(context[:, :, 0], np.arcsinh(sales).T)
+        np.testing.assert_array_equal(context[:, :, 1:], window.transpose(2, 1, 0))
 
 
 @pytest.fixture(scope="module")
