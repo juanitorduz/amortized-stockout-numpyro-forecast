@@ -28,14 +28,8 @@ from numpyro_forecast import draw_posterior
 from numpyro_forecast.typing import ForecastModel
 
 from src.model import base_prior
-from src.names import COORDINATES, DYNAMICS, STATE, Site
+from src.names import DYNAMICS_INDEX, DYNAMICS_INDEX_AFTER_SCALE, STATE, Site
 from src.types import Dynamics, MultivariateNormalPrior, PanelFit, Posterior
-
-DYNAMICS_INDEX = [COORDINATES.index(name) for name in DYNAMICS]
-"""The positions of `DYNAMICS` in `COORDINATES`."""
-
-DYNAMICS_INDEX_AFTER_SCALE = [1 + index for index in DYNAMICS_INDEX]
-"""The same positions in a vector with the log scale first."""
 
 
 def svi_optimizer(

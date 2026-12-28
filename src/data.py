@@ -126,6 +126,111 @@ def discount_magnitude() -> pl.Expr:
     )
 
 
+def series_unique_id() -> pl.Expr:
+    """Label ``store::product`` of a series.
+
+    Returns
+    -------
+    polars.Expr
+        The expression ``unique_id``.
+    """
+    return pl.concat_str([Column.STORE_ID, Column.PRODUCT_ID], separator="::").alias(
+        Column.UNIQUE_ID
+    )
+
+
+def post_launch() -> pl.Expr:
+    """Mark the days from `LAUNCH_DATE` on.
+
+    Returns
+    -------
+    polars.Expr
+        The expression ``post_launch``, zero or one.
+    """
+    return (pl.col(Column.DS) >= LAUNCH_DATE).cast(pl.Float64).alias(Input.POST_LAUNCH)
+
+
+def keep_top_series(frame: pl.LazyFrame, train: pl.LazyFrame, n_series: int) -> pl.LazyFrame:
+    """Keep the rows of the series with the largest total sales in ``train``.
+
+    Parameters
+    ----------
+    frame
+        The rows to filter.
+    train
+        The rows that rank the series. Ties go to the lower store, then to the
+        lower product.
+    n_series
+        Number of series to keep.
+
+    Returns
+    -------
+    polars.LazyFrame
+        The rows of ``frame`` that belong to the top series.
+    """
+    top = (
+        train.group_by(Column.STORE_ID, Column.PRODUCT_ID)
+        .agg(pl.col(RawColumn.SALE_AMOUNT).sum().alias("total_sales"))
+        .sort("total_sales", Column.STORE_ID, Column.PRODUCT_ID, descending=[True, False, False])
+        .head(n_series)
+    )
+    return frame.join(top, on=[Column.STORE_ID, Column.PRODUCT_ID], how="semi")
+
+
+def assign_split(panel: pl.DataFrame, n_cold: int, seed: int) -> pl.DataFrame:
+    """Add the column ``split`` with a seeded draw of the cold series.
+
+    The labels are sorted before the draw, so it does not depend on the order
+    of the rows.
+
+    Parameters
+    ----------
+    panel
+        Rows with the column ``unique_id``.
+    n_cold
+        Number of series assigned to the cold set. The others are warm.
+    seed
+        Seed of the draw.
+
+    Returns
+    -------
+    polars.DataFrame
+        ``panel`` with the column ``split``.
+    """
+    labels = panel[Column.UNIQUE_ID].unique().sort().to_numpy()
+    cold = np.random.default_rng(seed).permutation(labels)[:n_cold].tolist()
+    is_cold = pl.col(Column.UNIQUE_ID).is_in(cold)
+    return panel.with_columns(
+        pl.when(is_cold).then(pl.lit(Split.COLD)).otherwise(pl.lit(Split.WARM)).alias(Column.SPLIT)
+    )
+
+
+def require_every_date(panel: pl.DataFrame) -> pl.DataFrame:
+    """Return the panel unchanged if every series has one row per date.
+
+    Only the number of rows is checked: `PanelSchema` rejects duplicated rows.
+
+    Parameters
+    ----------
+    panel
+        Rows with the columns ``unique_id`` and ``ds``.
+
+    Returns
+    -------
+    polars.DataFrame
+        ``panel``.
+
+    Raises
+    ------
+    ValueError
+        If a series does not cover every date.
+    """
+    if panel.height != panel[Column.UNIQUE_ID].n_unique() * panel[Column.DS].n_unique():
+        msg = "every series of the panel must have one row per date"
+        raise ValueError(msg)
+    return panel
+
+
 def build_panel(
     raw: pl.LazyFrame, *, n_series: int, t_train: int, n_cold: int, seed: int
 ) -> pl.DataFrame:
@@ -164,43 +269,28 @@ def build_panel(
     frame = raw.with_columns(pl.col(RawColumn.DT).str.to_date().alias(Column.DS))
     first_day = frame.select(pl.col(Column.DS).min()).collect().item()
     train = frame.filter(pl.col(Column.DS) < first_day + timedelta(days=t_train))
-    top = (
-        train.group_by(Column.STORE_ID, Column.PRODUCT_ID)
-        .agg(pl.col(RawColumn.SALE_AMOUNT).sum().alias("total_sales"))
-        .sort("total_sales", Column.STORE_ID, Column.PRODUCT_ID, descending=[True, False, False])
-        .head(n_series)
-        .select(Column.STORE_ID, Column.PRODUCT_ID)
-    )
-    panel = (
-        frame.join(top, on=[Column.STORE_ID, Column.PRODUCT_ID])
+    # The weights come from every series of the raw frame, not only from the top ones.
+    weights = hourly_sales_weights(train)
+    return (
+        frame.pipe(keep_top_series, train, n_series)
         .select(
-            pl.concat_str([Column.STORE_ID, Column.PRODUCT_ID], separator="::").alias(
-                Column.UNIQUE_ID
-            ),
+            series_unique_id(),
             Column.DS,
             Column.STORE_ID,
             Column.PRODUCT_ID,
             pl.col(RawColumn.SALE_AMOUNT).alias(Column.Y),
-            sales_weighted_availability(hourly_sales_weights(train)),
+            sales_weighted_availability(weights),
             discount_magnitude(),
-            pl.col(Input.ACTIVITY_FLAG).cast(pl.Float64),
-            pl.col(Input.HOLIDAY_FLAG).cast(pl.Float64),
-            (pl.col(Column.DS) >= LAUNCH_DATE).cast(pl.Float64).alias(Input.POST_LAUNCH),
+            pl.col(Input.ACTIVITY_FLAG, Input.HOLIDAY_FLAG).cast(pl.Float64),
+            post_launch(),
         )
         .collect()
+        .pipe(assign_split, n_cold, seed)
+        .pipe(require_every_date)
+        .select(list(PanelSchema.to_schema().columns))
+        .sort(Column.UNIQUE_ID, Column.DS)
+        .pipe(PanelSchema.validate)
     )
-    labels = panel[Column.UNIQUE_ID].unique().sort().to_numpy()
-    cold = np.random.default_rng(seed).permutation(labels)[:n_cold].tolist()
-    split = (
-        pl.when(pl.col(Column.UNIQUE_ID).is_in(cold))
-        .then(pl.lit(Split.COLD))
-        .otherwise(pl.lit(Split.WARM))
-    )
-    panel = panel.with_columns(split.alias(Column.SPLIT)).sort(Column.UNIQUE_ID, Column.DS)
-    if panel.height != panel[Column.UNIQUE_ID].n_unique() * panel[Column.DS].n_unique():
-        msg = "every series of the panel must have one row per date"
-        raise ValueError(msg)
-    return PanelSchema.validate(panel.select(list(PanelSchema.to_schema().columns)))
 
 
 def context_window(panel: pl.DataFrame, origin: date, k: int) -> pl.DataFrame:
@@ -249,6 +339,18 @@ def forecast_window(panel: pl.DataFrame, origin: date, horizon: int) -> pl.DataF
     )
 
 
+def planned_availability() -> pl.Expr:
+    """Mean availability of the last `PLAN_WINDOW` days of a group of rows.
+
+    Returns
+    -------
+    polars.Expr
+        The aggregation ``planned``. It takes all the rows of a shorter group.
+    """
+    recent = pl.col(Input.AVAILABILITY).sort_by(Column.DS).tail(PLAN_WINDOW)
+    return recent.mean().alias("planned")
+
+
 def inputs_ahead(
     context: pl.DataFrame,
     future: pl.DataFrame,
@@ -283,14 +385,25 @@ def inputs_ahead(
     ahead = future.with_columns(pl.lit(None, dtype=pl.Float64).alias(Column.Y))
     if information == "realized":
         return ahead
-    recent = pl.col(Input.AVAILABILITY).sort_by(Column.DS).tail(PLAN_WINDOW)
-    planned = context.group_by(Column.UNIQUE_ID).agg(recent.mean().alias("planned"))
+    planned = context.group_by(Column.UNIQUE_ID).agg(planned_availability())
     return (
         ahead.join(planned, on=Column.UNIQUE_ID, how="left")
         .with_columns(pl.col("planned").fill_null(default_availability).alias(Input.AVAILABILITY))
         .drop("planned")
         .sort(Column.UNIQUE_ID, Column.DS)
     )
+
+
+def weekday_indicators() -> list[pl.Expr]:
+    """Mark the day of the week, Monday first.
+
+    Returns
+    -------
+    list of polars.Expr
+        One expression per name in `WEEKDAYS`, zero or one.
+    """
+    weekday = pl.col(Column.DS).dt.weekday() - 1
+    return [(weekday == d).cast(pl.Float64).alias(name) for d, name in enumerate(WEEKDAYS)]
 
 
 def panel_to_arrays(panel: pl.DataFrame) -> PanelArrays:
@@ -309,9 +422,7 @@ def panel_to_arrays(panel: pl.DataFrame) -> PanelArrays:
     panel = panel.sort(Column.UNIQUE_ID, Column.DS)
     unique_id = panel[Column.UNIQUE_ID].unique(maintain_order=True).to_list()
     ds = panel[Column.DS].unique().sort().to_list()
-    weekday = pl.col(Column.DS).dt.weekday() - 1
-    indicators = [(weekday == d).cast(pl.Float64).alias(name) for d, name in enumerate(WEEKDAYS)]
-    wide = panel.with_columns(indicators)
+    wide = panel.with_columns(weekday_indicators())
     shape = (len(unique_id), len(ds))
     columns = {
         name: wide[name].to_numpy().astype(np.float32).reshape(shape).T

@@ -337,3 +337,9 @@ COORDINATES: Final = (
 
 TARGETS: Final = (Coordinate.LOG_SCALE, *COORDINATES)
 """The coordinates of the network's target vector, in order."""
+
+DYNAMICS_INDEX: Final = [COORDINATES.index(name) for name in DYNAMICS]
+"""The positions of `DYNAMICS` in `COORDINATES`."""
+
+DYNAMICS_INDEX_AFTER_SCALE: Final = [1 + index for index in DYNAMICS_INDEX]
+"""The same positions in a vector with the log scale first."""
