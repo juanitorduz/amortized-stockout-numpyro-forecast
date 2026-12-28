@@ -10,15 +10,22 @@ import pytest
 from conftest import FIRST_DAY, make_raw
 
 from src.data import (
+    assign_split,
     build_panel,
     context_window,
     discount_magnitude,
     forecast_window,
     hourly_sales_weights,
     inputs_ahead,
+    keep_top_series,
     load_raw_dataset,
     panel_to_arrays,
+    planned_availability,
+    post_launch,
+    require_every_date,
     sales_weighted_availability,
+    series_unique_id,
+    weekday_indicators,
 )
 from src.names import FEATURES, INPUTS
 from src.types import Information
@@ -71,6 +78,77 @@ def test_discount_magnitude_is_the_depth_and_placeholders_are_no_discount(
     assert depth == pytest.approx(expected)
 
 
+def test_series_unique_id_is_the_store_and_then_the_product() -> None:
+    frame = pl.DataFrame({"store_id": [103], "product_id": [7]})
+    assert frame.select(series_unique_id()).item() == "103::7"
+
+
+def test_post_launch_is_one_from_the_launch_date_on() -> None:
+    frame = pl.DataFrame({"ds": [date(2024, 4, 28), date(2024, 4, 26), date(2024, 4, 27)]})
+    assert frame.select(post_launch())["post_launch"].to_list() == [1.0, 0.0, 1.0]
+
+
+def test_planned_availability_is_the_mean_of_the_last_seven_days_in_any_row_order() -> None:
+    long = pl.DataFrame(
+        {
+            "unique_id": "long",
+            "ds": [FIRST_DAY + timedelta(days=d) for d in range(9)],
+            "availability": [1.0, 1.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+        }
+    )
+    short = long.tail(2).with_columns(pl.lit("short").alias("unique_id"))
+    rows = pl.concat([long, short]).reverse()
+    planned = rows.group_by("unique_id").agg(planned_availability()).sort("unique_id")
+    assert planned["planned"].to_list() == pytest.approx([0.4, 0.65])
+
+
+def test_weekday_indicators_start_on_monday() -> None:
+    monday, sunday = date(2024, 4, 29), date(2024, 5, 5)
+    indicators = pl.DataFrame({"ds": [monday, sunday]}).select(weekday_indicators())
+    assert indicators.columns == [f"weekday_{d}" for d in range(7)]
+    assert indicators.rows() == [(1.0, *[0.0] * 6), (*[0.0] * 6, 1.0)]
+
+
+def test_require_every_date_returns_a_complete_panel_and_rejects_a_gap() -> None:
+    days = [FIRST_DAY, FIRST_DAY + timedelta(days=1)]
+    panel = pl.DataFrame({"unique_id": ["a", "a", "b", "b"], "ds": days * 2})
+    assert require_every_date(panel).equals(panel)
+    with pytest.raises(ValueError, match="one row per date"):
+        require_every_date(panel.head(3))
+
+
+@pytest.mark.parametrize(
+    ("n_series", "expected"),
+    [
+        (1, [(1, 7)]),
+        (2, [(1, 7), (1, 8)]),
+        (3, [(1, 7), (1, 8), (2, 7), (2, 7)]),
+    ],
+)
+def test_keep_top_series_ranks_by_the_training_sales_and_breaks_ties_by_label(
+    n_series: int, expected: list[tuple[int, int]]
+) -> None:
+    train = pl.LazyFrame(
+        {
+            "store_id": [2, 2, 1, 1, 3],
+            "product_id": [7, 7, 8, 7, 7],
+            "sale_amount": [2.0, 3.0, 5.0, 5.0, 4.0],
+        }
+    )
+    frame = train.drop("sale_amount")
+    assert sorted(frame.pipe(keep_top_series, train, n_series).collect().rows()) == expected
+
+
+def test_assign_split_does_not_depend_on_the_order_of_the_rows() -> None:
+    panel = pl.DataFrame({"unique_id": [f"{s}::7" for s in range(9) for _ in range(2)]})
+    split = assign_split(panel, 4, seed=0)
+    reversed_split = assign_split(panel.reverse(), 4, seed=0)
+    assert reversed_split.reverse().equals(split)
+    cold = split.filter(pl.col("split") == "cold")
+    assert cold["unique_id"].n_unique() == 4
+    assert cold.height == 8
+
+
 def test_build_panel_keeps_the_top_sellers_of_the_training_days(raw: pl.DataFrame) -> None:
     late_bloomer = (pl.col("store_id") == 100) & (pl.col("product_id") == 7)
     after_origin = pl.col("dt") >= (FIRST_DAY + timedelta(days=20)).isoformat()
@@ -90,7 +168,10 @@ def test_build_panel_availability_ignores_the_hours_of_the_forecast_window(
     after_origin = pl.col("dt") >= (FIRST_DAY + timedelta(days=20)).isoformat()
     night_sales = [100.0] * 6 + [0.0] * 18
     shifted = raw.with_columns(
-        pl.when(after_origin).then(pl.lit(night_sales)).otherwise(pl.col("hours_sale"))
+        pl.when(after_origin)
+        .then(pl.lit(night_sales))
+        .otherwise(pl.col("hours_sale"))
+        .alias("hours_sale")
     )
     kwargs = {"n_series": 6, "t_train": 20, "n_cold": 2, "seed": 1}
     reference = build_panel(raw.lazy(), **kwargs)
