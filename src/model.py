@@ -19,7 +19,10 @@ $$
 
 with the scale $m_s$ in sale units, the level $\ell$, the slope $\delta$, the
 weekly profile $\gamma$ (it sums to zero), the regression features $x$ and the
-availability $a$.
+availability $a$. Each part is a function that can be called on its own:
+`local_level()` samples $\ell$, `linear_effect()` gives $\gamma$ and the
+regression, `availability_factor()` is $f$ and `noise_scale()` is the scale over
+$m_s$. `panel_model()` samples ``u`` and puts them together.
 
 Three things differ from the example, so that the same function serves a warm
 panel, a new series and a forecast that continues from a known state:
@@ -285,6 +288,60 @@ def availability_factor(
     return floor + (1.0 - floor) * saturation
 
 
+def linear_effect(
+    inputs: Float[Array, " inputs duration series"],
+    coefficients: Float[Array, " series inputs"],
+) -> Float[Array, " duration series"]:
+    """Sum of the inputs of each day times the coefficients of the series.
+
+    With the weekday indicators and the weekly profile it is the value of the
+    profile on that weekday.
+
+    Parameters
+    ----------
+    inputs
+        One layer per input, shape ``(input, duration, series)``.
+    coefficients
+        One row per series, shape ``(series, input)``.
+
+    Returns
+    -------
+    Array
+        The effect on the scaled axis, shape ``(duration, series)``.
+    """
+    return jnp.einsum("ctn,nc->tn", inputs, coefficients)
+
+
+def noise_scale(
+    level: Float[Array, " ..."],
+    factor: Float[Array, " ..."],
+    sigma: Float[Array, " ..."],
+    loading: Float[Array, " ..."],
+) -> Float[Array, " ..."]:
+    r"""Return the standard deviation of the sales on the scaled axis.
+
+    It is $f (\sigma + \lambda \, \text{softplus}(\ell)) + 0.02$: the noise grows
+    with the level and with the factor, and it is `BASAL_NOISE` at a factor of zero.
+
+    Parameters
+    ----------
+    level
+        The level $\ell$. The four arguments broadcast.
+    factor
+        The availability factor $f$ (see `availability_factor()`).
+    sigma
+        The part of the noise that does not depend on the level.
+    loading
+        The noise $\lambda$ per unit of level.
+
+    Returns
+    -------
+    Array
+        The scale, at least `BASAL_NOISE`.
+    """
+    return factor * (sigma + loading * jax.nn.softplus(level)) + BASAL_NOISE
+
+
 def slope_transition(
     carry: Float[Array, " series"],
     _: None,
@@ -311,6 +368,44 @@ def slope_transition(
         A Normal with one batch entry per series.
     """
     return dist.Normal(damping * carry, scale)
+
+
+def local_level(
+    h: Horizon, theta: SeriesParameters, centered: Float[Array, ""]
+) -> Float[Array, " duration series"]:
+    """Sample the drift and the slope of each day and sum them to the level.
+
+    Parameters
+    ----------
+    h
+        The horizon of the model call.
+    theta
+        The parameters of the series. It reads the state of the day before the
+        window and the dynamics.
+    centered
+        The centering of the drift, between 0 (decentered) and 1 (centered). It
+        changes the geometry of the posterior and not the model.
+
+    Returns
+    -------
+    Array
+        The level of each day, after that day's drift and slope, shape
+        ``(duration, series)``.
+    """
+    with numpyro.plate(Plate.SERIES, theta.level.shape[-1], dim=-1):
+        drift = innovations(
+            h,
+            Site.DRIFT,
+            dist.Normal(0.0, theta.drift_scale),
+            reparam=LocScaleReparam(centered=centered),
+        )
+    slope = markov_series(
+        h,
+        Site.SLOPE,
+        theta.slope,
+        partial(slope_transition, damping=theta.slope_damping, scale=theta.slope_scale),
+    )
+    return theta.level + jnp.cumsum(drift, axis=-2) + jnp.cumsum(slope, axis=-2)
 
 
 def panel_model(
@@ -341,34 +436,21 @@ def panel_model(
         scale is the first coordinate of ``u``.
     """
     h = Horizon.from_data(covariates, data)
-    centered = numpyro.sample(Site.CENTERED_DRIFT, dist.Uniform(0.0, 1.0))
+    # Sampled before ``u``: the order of the sites fixes the draws of a given random key.
+    centered = jnp.asarray(numpyro.sample(Site.CENTERED_DRIFT, dist.Uniform(0.0, 1.0)))
     with numpyro.plate(Plate.SERIES, covariates.shape[-1], dim=-1):
         population = dist.MultivariateNormal(prior.loc, scale_tril=prior.scale_tril)
         theta = unpack_series_parameters(jnp.asarray(numpyro.sample(Site.U, population)), scale)
-        drift = innovations(
-            h,
-            Site.DRIFT,
-            dist.Normal(0.0, theta.drift_scale),
-            reparam=LocScaleReparam(centered=centered),
-        )
-    slope = markov_series(
-        h,
-        Site.SLOPE,
-        theta.slope,
-        partial(slope_transition, damping=theta.slope_damping, scale=theta.slope_scale),
-    )
-    # (duration, series): the level of each day, after that day's drift and slope
-    level = theta.level + jnp.cumsum(drift, axis=-2) + jnp.cumsum(slope, axis=-2)
+    level = local_level(h, theta, centered)
     numpyro.deterministic(Site.LEVEL, level)
 
     n_features = len(FEATURES)
     availability = covariates[0]
     features = covariates[1 : 1 + n_features]
     weekdays = covariates[1 + n_features : 1 + n_features + len(WEEKDAYS)]
-    offset = jnp.einsum("ctn,nc->tn", features, theta.effects)
-    offset = offset + jnp.einsum("dtn,nd->tn", weekdays, theta.weekly)
+    offset = linear_effect(features, theta.effects) + linear_effect(weekdays, theta.weekly)
     factor = availability_factor(availability, theta.availability_curvature, theta.floor)
-    noise = factor * (theta.sigma + theta.noise_loading * jax.nn.softplus(level)) + BASAL_NOISE
+    noise = noise_scale(level, factor, theta.sigma, theta.noise_loading)
     predict(
         h, partial(dist.Normal, scale=theta.scale * noise), theta.scale * factor * (level + offset)
     )

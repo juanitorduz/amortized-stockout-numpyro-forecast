@@ -7,12 +7,16 @@ import numpy as np
 import pytest
 from jax import random
 from numpyro import handlers
+from numpyro_forecast import Horizon
 from scipy import special, stats
 
 from src.model import (
     availability_factor,
     base_prior,
+    linear_effect,
+    local_level,
     move_state_to_window_end,
+    noise_scale,
     panel_model,
     simulate_panel,
     slope_transition,
@@ -136,6 +140,42 @@ def test_availability_factor_goes_from_the_floor_to_one(curvature: float, floor:
     assert float(factor[0]) == pytest.approx(floor, abs=1e-6)
     assert float(factor[-1]) == pytest.approx(1.0, abs=1e-6)
     assert bool(jnp.all(jnp.diff(factor) > 0))
+
+
+def test_linear_effect_sums_over_the_inputs_with_the_coefficients_of_each_series() -> None:
+    inputs = jnp.array([[[1.0, 1.0], [0.0, 2.0]], [[0.5, 0.0], [1.0, 1.0]]])
+    coefficients = jnp.array([[2.0, 4.0], [-1.0, 3.0]])
+    effect = linear_effect(inputs, coefficients)
+    np.testing.assert_allclose(effect, [[4.0, -1.0], [4.0, 1.0]], rtol=1e-6)
+
+
+def test_noise_scale_is_the_basal_noise_at_a_factor_of_zero() -> None:
+    level = jnp.array([0.0, 0.0, -50.0, 10.0])
+    factor = jnp.array([0.0, 1.0, 1.0, 0.5])
+    noise = noise_scale(level, factor, jnp.asarray(0.3), jnp.asarray(0.1))
+    softplus_of_ten = 10.0 + np.log1p(np.exp(-10.0))
+    expected = [0.02, 0.32 + 0.1 * np.log(2.0), 0.32, 0.17 + 0.05 * softplus_of_ten]
+    np.testing.assert_allclose(noise, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize("centered", [0.0, 0.7])
+def test_local_level_adds_the_drift_and_the_slope_of_each_day_to_the_state(
+    centered: float,
+) -> None:
+    """The same drift, written in two parameterizations, gives the same level."""
+    drift_scale = jnp.array([0.1, 0.2])
+    base = unpack_series_parameters(
+        jnp.tile(base_prior().loc, (2, 1)), scale=np.ones(2, dtype=np.float32)
+    )
+    theta = base._replace(level=jnp.array([1.0, 0.5]), drift_scale=drift_scale)
+    decentered = jnp.array([[1.0, -1.0], [0.5, 2.0], [-2.0, 0.0]])
+    sites = {
+        "drift_decentered": decentered * drift_scale**centered,
+        "slope": jnp.array([[0.1, -0.05], [0.05, 0.0], [0.2, 0.1]]),
+    }
+    seeded = handlers.seed(handlers.substitute(local_level, sites), random.PRNGKey(0))
+    level = seeded(Horizon.from_data(jnp.zeros((1, 3, 2)), None), theta, jnp.asarray(centered))
+    np.testing.assert_allclose(level, [[1.2, 0.25], [1.3, 0.65], [1.3, 0.75]], rtol=1e-5)
 
 
 def test_the_sales_distribution_follows_the_documented_mean_and_noise() -> None:
