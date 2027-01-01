@@ -8,6 +8,8 @@ A study of amortized Bayesian inference for cold-start demand forecasting on [Fr
 
 The package in `src/` computes; the notebook in `notebooks/` explains and plots. `scripts/run.py` runs the stages and writes the small tables in `results/` that the notebook loads.
 
+The study has two versions. Version $1$ is the panel of the top $1{,}000$ series (`--panel top_1k`, the default), run on a laptop: `results/origin_<n>/`, `notebooks/amortized_cold_start.ipynb`, `docs/white_paper/v1/` and `docs/one_pager/v1/`. Version $2$ is the top $5{,}000$ series (`--panel top_5k`), run on a GPU in Modal with `scripts/modal_run.py`: `results/v2/origin_<n>/`, `notebooks/v2/`, `docs/white_paper/v2/` and `docs/one_pager/v2/`. The files of version $1$ stay as they are. `docs/plan.md` and `docs/plan_v2.md` are the plans.
+
 ## Do not write what a library provides
 
 The package is glue around libraries. Before you write a function, check that none of these has it:
@@ -30,7 +32,8 @@ The package is glue around libraries. Before you write a function, check that no
 - **Names:** the columns, sites, coordinates, method labels, dictionary keys and download locations of `src/` live in `src/names.py`, each as a `Final` string attribute of a plain class (`Column.DS`, `Site.LEVEL`, `Method.LIGHTGBM`). The ordered tuples built from them (`INPUTS`, `COORDINATES`, `TARGETS`) are there too. Code in `src/` imports the constant. The tests spell the stored values, to pin them. The values never change, since the tables in `results/` store them. An option of a `Literal` hint and a helper column of one module stay literals. The fields of the pandera models in `src/schemas.py` spell the columns too, so a new column goes in both files. A numeric setting stays in the module that uses it, except `DAYS_PER_WEEK` and `QUANTILES`, from which names are built.
 - **Constants:** a module constant of `src/` has no leading underscore (`LINKS`, not `_LINKS`) and a docstring below it.
 - **Types:** the type aliases (`Posterior`, `Information`) and the `NamedTuple` containers (`MultivariateNormalPrior`, `PanelArrays`) of `src/` live in `src/types.py`. Neither `src/names.py` nor `src/types.py` imports from the package or holds a function, so they have no test file of their own.
-- **Paths:** the root of the repository is `ROOT` in `scripts/paths.py`. The folders `outputs/` and `results/` are relative to the working directory, since the tests run the stages in a temporary folder.
+- **Paths:** the root of the repository is `ROOT` in `scripts/paths.py`. The folders `outputs/` and `results/` are relative to the working directory, since the tests run the stages in a temporary folder and the Modal container runs them in its Volume. A panel other than `top_1k` has a folder of its own in both (`PANEL_FOLDERS` in `scripts/run.py`).
+- **Modal:** the names and the settings of the launcher (the app, the Volume, the container and its limits) are the named tuples of `scripts/names.py`. `scripts/modal_run.py` is the only module that imports `modal`, and it imports neither `scripts/run.py` nor JAX at module level. Its behavior is in plain functions that take the Volume and the remote call as parameters.
 - **Integer literals:** write integers with four or more digits with underscore separators (`60_000`).
 - **Runtime type checks:** `src/__init__.py` installs the jaxtyping import hook with beartype, so every function is checked at call time without a decorator. A module is only checked if it is imported inside the `install_import_hook` block: add every new module there.
 - **Optional libraries:** `torch`, `chronos`, `statsforecast`, `mlforecast` and `lightgbm` are imported inside the functions that use them. `import src` must load none of them (CI checks this). LightGBM and torch must not be imported in one process on macOS: they ship two OpenMP runtimes and crash.
@@ -48,7 +51,7 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## Tests
 
-`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Four files stand apart. `tests/test_typecheck.py` checks the import hook of `src/__init__.py`. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
+`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Five files stand apart. `tests/test_typecheck.py` checks the import hook of `src/__init__.py`. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests. `tests/test_modal_run.py` runs the Modal launcher with a fake Volume and a recorder of the processes.
 
 - A test checks behavior a user of the function could get wrong or rely on: a value on rows you can check by hand, a boundary, an invariant, an error. Do not test that a function forwards its arguments, that an output is non-empty, or the text of the source.
 - Before you add a test, break the code it protects and run the suite. The new test must fail, and if an existing test fails too, you do not need the new one. Do not test what a library does or repeat a declaration (the range of a schema column), and add a parameter case only for a new path or a boundary.
@@ -57,7 +60,8 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## The study protocol
 
-- The study has four forecast origins (`CONFIGS` in `scripts/run.py`). Design choices are made at the development origin (`--origin 62`). At the other origins a stage runs once: `scripts/run.py` refuses to run it again without `--force`. Every stage run adds a line to `results/origin_<n>/runs.jsonl`, which is committed. After a failure, run the remaining stages one by one (`uv run python scripts/run.py <stage> --origin <n>`): `make study` starts again at `panel` and is refused there.
+- The study has four forecast origins (`CONFIGS` in `scripts/run.py`). Design choices are made at the development origin (`--origin 62`). At the other origins a stage runs once: `scripts/run.py` refuses to run it again without `--force`. Every stage run adds a line to the `runs.jsonl` of the origin (`results/origin_<n>/`, or `results/v2/origin_<n>/` for version $2$), which is committed. After a failure, run the remaining stages one by one (`uv run python scripts/run.py <stage> --origin <n>`): `make study` starts again at `panel` and is refused there. On Modal, `make run ORIGIN=<n> STAGES="<the stages that are left>"` does the same.
+- A run on Modal costs money. Rehearse the container first (`make run PANEL=smoke ORIGIN=<n>`), set the limits of the container in `scripts/names.py` before the first stage, and read the bill of the app when a launch ends (`uv run modal billing report`). A change of `scripts/names.py` is a change of the code: every stage of the origin runs again.
 - The order is kept in the history. Commit the plan (`docs/`) first, then the code, then the tables of the development origin, then the tables of each other origin in a commit of its own, then the notebook and the README.
 - Every stage records the commit and the configuration it ran with. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a stage whose results you keep.
 - A change to a benchmark is one of two kinds. A correctness fix (the benchmark did not get what a forecast is served) is adopted whatever it does to the score, and its effect is reported. A variant is added as a row of its own at every origin. It does not replace a row.
@@ -180,6 +184,8 @@ make prek                 # ruff, ty and the file checks
 make tests                # pytest in parallel
 make study ORIGIN=62      # every stage of scripts/run.py for one origin (34, 48, 62 or 76)
 make study ORIGIN=76 FORCE=1   # run again an origin whose results have been seen
+make run ORIGIN=62        # every stage of one origin of the top 5,000 series, on a GPU in Modal
+make run PANEL=smoke ORIGIN=62 # a rehearsal of the container in minutes, whose tables mean nothing
 make notebook             # execute the notebook from results/
 make one-pager            # render the one-pager and its image in the README
 ```

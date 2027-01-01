@@ -1,4 +1,4 @@
-.PHONY: help setup tests isolation prek study notebook one-pager
+.PHONY: help setup tests isolation prek study run notebook one-pager
 
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -16,6 +16,7 @@ prek: ## ruff, ty and the file checks
 	uv run prek run --all-files
 
 ORIGIN ?= 62
+PANEL ?= top_5k
 FORCE ?=
 STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos counterfactual counterfactual_chronos score
 
@@ -24,6 +25,9 @@ study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62.
 		echo "== $$stage (origin $(ORIGIN))"; \
 		uv run python scripts/run.py $$stage --origin $(ORIGIN) $(if $(filter-out 0,$(FORCE)),--force) || exit 1; \
 	done
+
+run: ## run the stages of one origin on a GPU in Modal: make run ORIGIN=62. PANEL=smoke rehearses the container, STAGES="refit score" runs those stages only, FORCE=1 runs an origin again
+	uv run modal run --detach scripts/modal_run.py --origin $(ORIGIN) --panel $(PANEL) --stages "$(STAGES)" $(if $(filter-out 0,$(FORCE)),--force)
 
 notebook: ## execute the notebook in place from the tables in results/
 	uv run jupyter nbconvert --to notebook --execute --inplace notebooks/amortized_cold_start.ipynb

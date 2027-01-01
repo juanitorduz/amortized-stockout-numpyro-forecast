@@ -12,9 +12,10 @@ import polars as pl
 import pytest
 from conftest import FIRST_DAY, make_raw, run_small_study, small_config
 
+from src.amortizer import summary_distances
 from src.data import PLAN_WINDOW, forecast_window
 from src.evaluation import comparison_verdict
-from src.names import COVARIATES, Method
+from src.names import COVARIATES, TARGETS, Coordinate, Method
 from src.types import Comparison
 
 STAGES = (
@@ -186,6 +187,16 @@ def test_the_full_scenario_differs_from_the_plan_in_the_availability_alone(
     assert scenarios[run.FULL_AVAILABILITY].drop("availability").equals(plan.drop("availability"))
 
 
+def test_covered_series_are_counted_among_the_flagged_and_the_others(run: ModuleType) -> None:
+    """Three series with a demand level between 0 and 1: the true one is 0.5, 2 and 0.5."""
+    theta = np.zeros((3, 101, len(TARGETS)))
+    theta[..., TARGETS.index(Coordinate.LEVEL)] = np.linspace(0.0, 1.0, 101)
+    truth = np.zeros((3, len(TARGETS)))
+    truth[:, TARGETS.index(Coordinate.LEVEL)] = [0.5, 2.0, 0.5]
+    counts = run.count_covered_by_flag(np.array([True, True, False]), theta, truth)
+    assert counts.rows() == [(False, 1, 1), (True, 2, 1)]
+
+
 def test_the_loss_change_compares_the_last_100_steps_with_the_start_of_the_last_5_percent(
     run: ModuleType,
 ) -> None:
@@ -250,6 +261,29 @@ def test_the_commit_is_marked_when_the_code_differs_from_it(
     assert run.current_commit(tmp_path).startswith(f"{commit}-dirty-")
 
 
+def test_the_commit_of_the_launcher_replaces_the_one_of_git(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder is no repository, as in the container: git would fail there."""
+    monkeypatch.setenv("STUDY_COMMIT", "abc")
+    assert run.current_commit(tmp_path) == "abc"
+
+
+def test_only_the_default_panel_writes_to_the_folders_of_version_1(run: ModuleType) -> None:
+    results = {panel: run.config_for(62, panel).results for panel in run.PANELS}
+    outputs = {panel: run.config_for(62, panel).outputs for panel in run.PANELS}
+    assert run.config_for(62, "top_1k") == run.CONFIGS[62]
+    assert (results["top_1k"], outputs["top_1k"]) == (
+        Path("results/origin_62"),
+        Path("outputs/origin_62"),
+    )
+    assert (results["top_5k"], outputs["top_5k"]) == (
+        Path("results/v2/origin_62"),
+        Path("outputs/v2/origin_62"),
+    )
+    assert len(set(results.values())) == len(set(outputs.values())) == len(run.PANELS)
+
+
 def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
     run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,7 +292,7 @@ def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
     monkeypatch.setitem(run.STAGES, "panel", stage)
     monkeypatch.setitem(run.STAGES, "warm", stage)
     monkeypatch.setattr(run, "current_commit", lambda: "first")
-    final, development = run.CONFIGS[76], run.CONFIGS[62]
+    final, development = run.CONFIGS[76], run.config_for(62, "top_5k")
 
     run.run_stage(final, "panel")
     with pytest.raises(RuntimeError, match="--force"):
@@ -281,6 +315,19 @@ def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
     record = json.loads((final.outputs / "stages" / "warm.json").read_text())
     assert record["commit"] == "first"
     assert record["origin"] == 76
+
+
+def test_the_tables_of_version_1_are_not_written_again_at_the_development_origin(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = Recorder()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(run.STAGES, "panel", stage)
+    monkeypatch.setattr(run, "current_commit", lambda: "first")
+    run.run_stage(run.CONFIGS[62], "panel")
+    with pytest.raises(RuntimeError, match="--force"):
+        run.run_stage(run.CONFIGS[62], "panel")
+    assert stage.calls == [62]
 
 
 @pytest.mark.parametrize("changed", [{"commit": "second"}, {"refit_steps": 1}])
@@ -500,6 +547,65 @@ def test_the_tails_account_for_every_cell_of_every_run(run: ModuleType, results:
     assert (tails["covered"] + tails["below"] + tails["above"] == tails["cells"]).all()
     assert tails.filter(pl.col("lower_at_zero"))["below"].sum() == 0
     assert (tails["zero_width"] <= tails["cells"]).all()
+
+
+@pytest.mark.slow
+class TestWorkflowDiagnostics:
+    """The tables of the checks of Li et al. (2024) on the small study."""
+
+    def test_the_ranks_and_the_recovery_hold_every_checked_simulation(
+        self, cfg: Any, results: Path
+    ) -> None:
+        quantity = ["dynamics", "k", "method", "variable"]
+        ranks = pl.read_parquet(results / "simulated_ranks.parquet")
+        per_quantity = ranks.group_by(quantity).agg(pl.col("simulations").sum(), pl.len())
+        assert per_quantity.height == 2 * 2 * 2 * (len(TARGETS) + 1)
+        assert (per_quantity["simulations"] == cfg.check_simulations).all()
+        assert (per_quantity["len"] == 20).all()
+        recovery = pl.read_parquet(results / "simulated_recovery.parquet")
+        assert (recovery.group_by(quantity).len()["len"] == cfg.check_simulations).all()
+
+    def test_the_flags_count_every_simulated_series_of_both_priors_for_both_methods(
+        self, cfg: Any, results: Path
+    ) -> None:
+        one_set = ["dynamics", "k", "simulations"]
+        flags = pl.read_parquet(results / "simulated_flags.parquet")
+        per_method = flags.group_by(*one_set, "method").agg(pl.col("series").sum())
+        assert set(flags["simulations"]) == {"training prior", "prior twice as wide"}
+        assert per_method.height == 2 * 2 * 2 * 2
+        assert (per_method["series"] == cfg.check_simulations).all()
+        assert (flags["covered"] <= flags["series"]).all()
+        distances = pl.read_parquet(results / "simulated_distances.parquet")
+        assert (distances.group_by(one_set).len()["len"] == cfg.check_simulations).all()
+
+    def test_every_cold_series_has_a_distance_in_the_summary_space_of_every_network(
+        self, results: Path
+    ) -> None:
+        distances = pl.read_parquet(results / "summary_distances.parquet")
+        per_network = distances.group_by("dynamics", "seed", "k").agg(
+            pl.col("unique_id").n_unique(), pl.col("threshold").n_unique()
+        )
+        assert per_network.height == 2 * 2 * 2
+        assert (per_network["unique_id"] == NUM_COLD).all()
+        assert (per_network["threshold"] == 1).all()
+        assert (distances["distance"] > 0).all()
+
+    def test_the_threshold_flags_about_one_training_simulation_in_twenty(
+        self, run: ModuleType, cfg: Any, study: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(study)
+        with np.load(cfg.outputs / "simulations_base.npz") as stored:
+            same_k = stored["train_k"] == 7
+            reference = {name: stored[f"train_{name}"][same_k] for name in ("context", "observed")}
+        estimator = run.load_estimator(cfg, "base", 0)
+        threshold = run.flag_threshold(estimator, reference)
+        assert (
+            0.03 < (summary_distances(estimator, reference, reference) > threshold).mean() < 0.08
+        )
+        stored = pl.read_parquet(cfg.results / "summary_distances.parquet").filter(
+            pl.col("dynamics") == "base", pl.col("seed") == 0, pl.col("k") == 7
+        )
+        assert stored["threshold"].unique().to_list() == pytest.approx([threshold])
 
 
 @pytest.mark.slow

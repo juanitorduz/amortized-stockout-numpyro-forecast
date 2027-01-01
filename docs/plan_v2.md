@@ -4,6 +4,15 @@
 
 **What it fixes.** Section 3 has what stays from version $1$: the claims, the metric and the verdict rule. Section 4 has the panel and its split. Section 6 has the new checks and how they are read. Section 7 has the run protocol and its gates, and section 8 the cost limit.
 
+**Amendment of 2027-01-01, after the review of the code and before any run on Modal.** Two reviews read the code against this plan (the second review of section 11). They found no blocking bug, and they led to these changes, none of which touches a claim, a gate or the comparison:
+
+- **The simulated sets of the out-of-distribution test are also refitted (section 6).** An interval built with the prior of the network covers $90\%$ only for series from that prior, so on the set from the prior twice as wide a lower coverage is no fault of a method. We therefore count the intervals of the network and of the refit by flag on both sets, and on the wide set we read the two methods against each other. The distances of the simulated series are stored (`simulated_distances.parquet`), as the plan reports their distribution.
+- **The launcher refuses code that is not committed**, except for the `smoke` panel: `score` refuses stages of another commit, so one forgotten commit would cost both launches of an origin.
+- **Chronos-2 fails when JAX is set to run on CUDA and torch sees no GPU**, in place of forecasting the panel on the CPU unnoticed.
+- **A stage of the `top_1k` panel that is in its log runs again only with `--force`, also at origin $62$**, as its tables are those of version $1$.
+- **The bound of a launch in section 8 leaves out a restart after a crash.** Modal starts a crashed container again, which then repeats the stage that crashed. The launcher prints the memory of the largest process after every stage, and we read it before step 4.
+- **The full panel** holds $49{,}996$ and $49{,}997$ series at the origins $34$ and $48$, so the no-history forecast now takes the number of cold series from the panel and not from the configuration.
+
 ---
 
 ## 1. Goal and non-goals

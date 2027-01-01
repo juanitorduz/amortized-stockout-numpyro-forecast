@@ -120,14 +120,15 @@ def test_require_every_date_returns_a_complete_panel_and_rejects_a_gap() -> None
 @pytest.mark.parametrize(
     ("n_series", "expected"),
     [
-        (1, [(1, 7)]),
-        (2, [(1, 7), (1, 8)]),
-        (3, [(1, 7), (1, 8), (2, 7), (2, 7)]),
+        (1, [(1, 7, 0)]),
+        (2, [(1, 7, 0), (1, 8, 1)]),
+        (3, [(1, 7, 0), (1, 8, 1), (2, 7, 2), (2, 7, 2)]),
     ],
 )
 def test_keep_top_series_ranks_by_the_training_sales_and_breaks_ties_by_label(
-    n_series: int, expected: list[tuple[int, int]]
+    n_series: int, expected: list[tuple[int, int, int]]
 ) -> None:
+    """A row is a store, a product and the rank of their series."""
     train = pl.LazyFrame(
         {
             "store_id": [2, 2, 1, 1, 3],
@@ -137,6 +138,30 @@ def test_keep_top_series_ranks_by_the_training_sales_and_breaks_ties_by_label(
     )
     frame = train.drop("sale_amount")
     assert sorted(frame.pipe(keep_top_series, train, n_series).collect().rows()) == expected
+
+
+def test_keep_top_series_never_keeps_a_series_without_training_sales() -> None:
+    train = pl.LazyFrame({"store_id": [1, 2], "product_id": [7, 7], "sale_amount": [3.0, 0.0]})
+    kept = train.drop("sale_amount").pipe(keep_top_series, train, 2).collect()
+    assert kept.rows() == [(1, 7, 0)]
+
+
+def test_a_larger_panel_keeps_the_split_of_a_smaller_one(
+    raw: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With strata of four ranks, the top four series are split as in the panel of four."""
+    monkeypatch.setattr("src.data.SPLIT_STRATUM", 4)
+
+    def split(n_series: int) -> dict[str, str]:
+        panel = build_panel(
+            raw.lazy(), n_series=n_series, t_train=20, n_cold=n_series // 4, seed=1
+        )
+        return dict(panel.select("unique_id", "split").unique().iter_rows())
+
+    small, large = split(4), split(8)
+    assert {unique_id: large[unique_id] for unique_id in small} == small
+    assert sorted(small.values()) == ["cold", "warm", "warm", "warm"]
+    assert sorted(large.values()).count("cold") == 2
 
 
 def test_assign_split_does_not_depend_on_the_order_of_the_rows() -> None:
