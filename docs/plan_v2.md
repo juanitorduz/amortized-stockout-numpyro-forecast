@@ -17,6 +17,13 @@
 
 The rehearsals found a second thing. The `counterfactual` stage computes the forecast of the network again and checks it against the scored one, with a relative tolerance of $10^{-5}$. On the GPU two processes gave the same forecast except for one cell of $10{,}640$, which differed by $2.4 \times 10^{-5}$ in relative terms, and the stage stopped. The check now allows $10^{-3}$: another seed, context or model moves a quantile by a percent or more, and the test of the check still refuses a change of $1\%$.
 
+**Amendment of 2027-01-01, after the review of the analysis code and before any score of version $2$ exists.** A third review ran the new cells of the notebook and the new checks of the paper on the rehearsal tables and on the tables of version $1$. The stages and their tables stay as they are. Four rules for reading them change, and the sections 6 and 9 no longer hold on these points:
+
+- **The coverage of the flagged series is read against the refit (section 6).** The nominal coverage of a series depends on how often the lower bound of its interval is at zero, and the tables do not hold that share per series. In version $1$ the coverage of the network goes from $93.9\%$ to $81.8\%$ with the context length at origin $34$, while its difference to the refit on the same series stays between $1.1$ and $4.1$ points. We therefore compare flagged and other series on the coverage of the network minus the coverage of the refit, and the coverage of the network alone is a description.
+- **One row per context length next to the pooled one (section 6).** The share of flagged series and the relative score both change with the context length, so a pooled difference can come from where the flags fall. With flags drawn at random within each context length on the series of version $1$, the pooled interval excluded zero in $35\%$ of the draws at origin $48$. We also show the mean score of the reference for flagged and other series, as the relative score changes with the sales of a series.
+- **The bands of the rank statistics use $10{,}000$ simulations (section 6).** With the default of $1{,}000$ the number of histograms outside their band changes with the seed of the band.
+- **A claim differs from version $1$ when the interval of version $1$ excludes the estimate of version $2$ (section 9).** The rule of section 9 was the reverse, and it is met one time in three when nothing differs, as the estimate of version $1$ has its own noise, which is the wider one. The new rule is met about $4\%$ of the time when nothing differs. The table shows both estimates and both intervals.
+
 ---
 
 ## 1. Goal and non-goals

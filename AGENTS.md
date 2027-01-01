@@ -70,7 +70,7 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## The notebook
 
-Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Once the `.ipynb` exists, edit the `.py` script, write it back with `uv run jupytext --update --to notebook notebooks/<name>.py`, which keeps the cell ids, and execute the notebook with `make notebook`. Only the executed `.ipynb` is committed.
+Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Once the `.ipynb` exists, edit the `.py` script, write it back with `uv run jupytext --update --to notebook notebooks/<name>.py`, which keeps the cell ids, and execute the notebook with `make notebook` (the notebook of version $2$, `notebooks/v2/amortized_cold_start.ipynb`). Only the executed `.ipynb` is committed.
 
 - `az.style.use("arviz-darkgrid")`. Multi-panel figures use `layout="constrained"`.
 - No `print` in code cells, no `plt.show()`, no global `pl.Config` calls. Put a summary number in the title or as an annotation of the figure it describes. A short preview of a table (`df.head()`) is fine: round its numbers and keep it short.
@@ -164,17 +164,17 @@ Four mechanical rules hold everywhere:
 
 ## The white paper
 
-`docs/white_paper/v1/` holds the Quarto source of the paper and its PDF. The comments at the top of the `.qmd` say how to render it and how its figures and tables are built. Copy an existing table when you add one, as a pandoc pipe table cannot float and leaves the rest of its page empty.
+Each version has its paper: `docs/white_paper/v1/` and `docs/white_paper/v2/` hold the Quarto source and its PDF. The comments at the top of the `.qmd` say how to render it and how its figures and tables are built. Copy an existing table when you add one, as a pandoc pipe table cannot float and leaves the rest of its page empty.
 
-- The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v1/check_numbers.py`: it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table.
-- Check every page of the render with `uv run python docs/white_paper/v1/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
+- The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v2/check_numbers.py` (and the one of `v1/` when you touch version $1$): it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table. The check of version $2$ reads `results/v2/`, and `results/origin_<n>/` for the comparison of the two versions.
+- Check every page of the render with `uv run python docs/white_paper/v2/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
 - The paper names a section as "the [*Amortization*](#sec-amortization) section", with a link. A heading that starts with "The" loses its article in the mention ("the *Availability Factor* section").
 - Accuracy is one dimension of the comparison, next to what we can read from the parameters of a method and to how it answers a question about an intervention. A verdict is about accuracy alone, so do not write that a method "wins".
 - The paper opens with an abstract (`abstract:` in the header): one paragraph that opens with what we study ("We study ..."), and then gives the need behind it, the results with their limits and the takeaway. The cap of four sentences per paragraph does not apply to it.
 - The caption of a table is below the table, as that of a figure (`tbl-cap-location: bottom`).
 - The paper has an unnumbered *References* section before the *Appendix*, with one line per source that the text cites. Check the first author of every reference against its source.
 - The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
-- `docs/one_pager/v1/` holds a one-page pitch of the paper: the amortized model is the best balance of accuracy, interpretability, coverage and forecasts for a short history, and not the most accurate method at every date. It has short sentences of its own, and it claims nothing that the paper does not support. `check_numbers.py` builds the rows of its table and its sentences with a result from `results/`, so change both together (with `--pages`, it checks that the page is still one). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`). The `README` shows the page as an image and tells the same story: render with `make one-pager`, which updates the image, and correct the text of the `README`, as no check compares the two.
+- `docs/one_pager/v1/` and `docs/one_pager/v2/` each hold a one-page pitch of their paper: the amortized model is the best balance of accuracy, interpretability, coverage and forecasts for a short history, and not the most accurate method at every date. It has short sentences of its own, and it claims nothing that the paper does not support. `check_numbers.py` builds the rows of its table and its sentences with a result from `results/`, so change both together (with `--pages`, it checks that the page is still one). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`). The `README` shows the page of version $2$ as an image (`docs/images/one-pager-v2.png`) and tells the same story: render with `make one-pager`, which updates the image, and correct the text of the `README`, as no check compares the two.
 
 ## Commands
 
