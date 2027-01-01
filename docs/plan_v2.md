@@ -13,6 +13,10 @@
 - **The bound of a launch in section 8 leaves out a restart after a crash.** Modal starts a crashed container again, which then repeats the stage that crashed. The launcher prints the memory of the largest process after every stage, and we read it before step 4.
 - **The full panel** holds $49{,}996$ and $49{,}997$ series at the origins $34$ and $48$, so the no-history forecast now takes the number of cold series from the panel and not from the configuration.
 
+**Amendment of 2027-01-01, after the rehearsal on Modal (step 2).** The first rehearsal stopped in `checks`: one of the three JAX processes that shared the GPU died with a segmentation fault in the CUDA library, inside the loop of an SVI fit. The same stage passed when it ran again. This is a known fault of XLA when processes share a GPU ([openxla/xla issue 51747](https://github.com/openxla/xla/issues/51747)): the command buffers that make a loop fast on a GPU crash when another process uses it, and without them every step of a loop waits for its turn on the GPU. Hence the container runs **one JAX process**, as pull request 7 did, and section 5 no longer holds on this point. The laptop keeps its three processes. The stages `train`, `checks` and `refit` therefore run their jobs one after another, which the estimate of section 8 now assumes.
+
+The rehearsals found a second thing. The `counterfactual` stage computes the forecast of the network again and checks it against the scored one, with a relative tolerance of $10^{-5}$. On the GPU two processes gave the same forecast except for one cell of $10{,}640$, which differed by $2.4 \times 10^{-5}$ in relative terms, and the stage stopped. The check now allows $10^{-3}$: another seed, context or model moves a quantile by a percent or more, and the test of the check still refuses a change of $1\%$.
+
 ---
 
 ## 1. Goal and non-goals

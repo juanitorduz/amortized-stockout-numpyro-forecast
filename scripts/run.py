@@ -145,6 +145,9 @@ RANK_BINS = 20
 RECOVERY_EXAMPLES = 200
 """Simulated series per job whose true values and posterior medians are stored."""
 
+SCORED_TOLERANCE = 1e-3
+"""Relative and absolute difference that `check_scored` allows between two forecasts of one run."""
+
 TRAINING_PRIOR = "training prior"
 """Label of the simulated series drawn from the prior the network was trained on."""
 
@@ -1726,6 +1729,11 @@ def check_scored(
 ) -> None:
     """Check that a forecast is the one the study stored and scored for the same run.
 
+    The quantiles may differ by `SCORED_TOLERANCE`. On a GPU the same forecast,
+    computed in two processes, differs in its last digits: the rehearsal on
+    Modal saw a relative difference of 2e-5 in one cell of 10,640. Another
+    seed, context or model moves a quantile by a percent or more.
+
     Parameters
     ----------
     cfg
@@ -1740,7 +1748,8 @@ def check_scored(
     Raises
     ------
     RuntimeError
-        If the stored run has other series, days or quantiles.
+        If the stored run has other series or days, or quantiles that differ by
+        more than `SCORED_TOLERANCE`.
     """
     method = forecast["method"][0]
     stored = (
@@ -1757,7 +1766,10 @@ def check_scored(
     forecast = forecast.sort("unique_id", "ds")
     keys = ["unique_id", "ds"]
     if not forecast.select(keys).equals(stored.select(keys)) or not np.allclose(
-        forecast.select(QUANTILE_COLUMNS).to_numpy(), stored.select(QUANTILE_COLUMNS).to_numpy()
+        forecast.select(QUANTILE_COLUMNS).to_numpy(),
+        stored.select(QUANTILE_COLUMNS).to_numpy(),
+        rtol=SCORED_TOLERANCE,
+        atol=SCORED_TOLERANCE,
     ):
         msg = f"the {information} forecast of {method} at k = {k} is not the one the study scored"
         raise RuntimeError(msg)

@@ -24,7 +24,9 @@ class Container(NamedTuple):
     timeout_seconds: int = 14_400  # 4 hours per launch
     project: str = "/project"  # src/, scripts/ and pyproject.toml: the working directory
     volume: str = "/study"  # where the Volume is mounted: the working directory of every stage
-    jax_workers: int = 3  # JAX processes that share the GPU (`run.JAX_WORKERS`)
+    # One JAX process on the GPU (`run.JAX_WORKERS`). With several, XLA's command buffers
+    # crash in libcuda (https://github.com/openxla/xla/issues/51747): the rehearsal saw it once.
+    jax_workers: int = 1
     lightgbm_workers: int = 6  # LightGBM fits at once, four threads each (`run.LIGHTGBM_WORKERS`)
     # A program that fails unless JAX and torch both see the GPU.
     preflight: str = (
