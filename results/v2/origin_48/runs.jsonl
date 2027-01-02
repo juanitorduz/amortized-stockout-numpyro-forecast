@@ -1,0 +1,14 @@
+{"stage": "panel", "utc": "2027-01-01T22:49:21+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 3.5, "forced": false}
+{"stage": "warm", "utc": "2027-01-01T22:55:07+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 333.9, "forced": false}
+{"stage": "recovery", "utc": "2027-01-01T22:58:01+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 162.4, "forced": false}
+{"stage": "train", "utc": "2027-01-01T23:11:45+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 813.3, "forced": false}
+{"stage": "checks", "utc": "2027-01-01T23:19:47+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 469.8, "forced": false}
+{"stage": "amortized", "utc": "2027-01-01T23:24:32+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 223.9, "forced": false}
+{"stage": "refit", "utc": "2027-01-01T23:39:08+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 861.8, "forced": false}
+{"stage": "timing", "utc": "2027-01-01T23:42:42+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 201.0, "forced": false}
+{"stage": "nixtla", "utc": "2027-01-01T23:45:16+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 142.7, "forced": false}
+{"stage": "lightgbm", "utc": "2027-01-01T23:59:03+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 774.8, "forced": false}
+{"stage": "chronos", "utc": "2027-01-02T00:02:24+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 190.7, "forced": false}
+{"stage": "counterfactual", "utc": "2027-01-02T00:07:44+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 311.4, "forced": false}
+{"stage": "counterfactual_chronos", "utc": "2027-01-02T00:08:22+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 30.3, "forced": false}
+{"stage": "score", "utc": "2027-01-02T00:09:00+00:00", "commit": "430bb35f5bd590f3daf17c90b2e7449c64063aad", "seconds": 30.4, "forced": false}
