@@ -368,6 +368,23 @@ def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
     assert record["origin"] == 76
 
 
+def test_the_line_of_a_stage_goes_to_the_file_the_launcher_names(
+    run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two containers cannot add a line to one log at once, so each stage has its file."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(run.STAGES, "panel", Recorder())
+    monkeypatch.setitem(run.STAGES, "warm", Recorder())
+    monkeypatch.setattr(run, "current_commit", lambda: "first")
+    final = run.CONFIGS[76]
+    run.run_stage(final, "panel")
+
+    monkeypatch.setenv("STAGE_LOG", str(tmp_path / "warm"))
+    run.run_stage(final, "warm")
+    assert [line["stage"] for line in run.run_log(final)] == ["panel"]
+    assert json.loads((tmp_path / "warm").read_text())["stage"] == "warm"
+
+
 def test_the_tables_of_version_1_are_not_written_again_at_the_development_origin(
     run: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

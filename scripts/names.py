@@ -19,6 +19,9 @@ class Modal(NamedTuple):
     attempts: int = 10  # calls in a row that Modal may leave without an answer
     # The stages that run in the container without a GPU (`CPU`). The others run in `GPU`.
     cpu_stages: tuple[str, ...] = ("panel", "nixtla", "lightgbm", "score")
+    # GPU containers of one launch at once. The plan of the workspace allows 10 GPUs, so three
+    # origins can run together. A stage that finds no free container waits for one.
+    gpu_containers: int = 3
 
 
 class Rates(NamedTuple):

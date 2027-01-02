@@ -19,11 +19,12 @@ most its container can cost, and it cancels the stages that run when the count
 reaches the budget (`wait_within_budget`). The count runs on Modal, so it
 holds when the local machine sleeps.
 
-Two containers that write one file of the Volume lose the write of one of
-them. Hence a stage that passed stores the line it added to the run log of the
-origin in a file of its own, and the driver writes the run log again from
-these files (`merge_run_log`). The same file tells a container that Modal
-restarts after a preemption that its stage already passed.
+Two containers cannot write one file of the Volume at once: the rehearsal saw
+a run log with a torn line. Hence a stage that passes writes its line of the
+run log to a file of its own (``STAGE_LOG`` of ``scripts/run.py``), and the
+driver, alone, writes the run log of the origin from these files
+(`merge_run_log`). The same file tells a container that Modal restarts after a
+preemption that its stage already passed.
 
 The behavior is in plain functions that take the Volume and the remote call as
 parameters, so the tests run them with fakes. Only this module imports
@@ -108,11 +109,10 @@ def ordered_stages(requested: str, known: Sequence[str]) -> list[str]:
 def merge_run_log(root: Path, directory: str) -> None:
     """Write the run log of an origin from the log and the files of the stages that passed.
 
-    A container sees the Volume as it was when the container started, and its
-    commit replaces the whole log. So the log on the Volume can miss the line
-    of a stage that another container ran at the same time. Every such line
-    is also in the file of its stage (`execute`), and comes back here. A line
-    is kept once, and the lines are ordered by their time.
+    The stages of a launch run in several containers, and each one writes its
+    line to a file of its own (`execute`). The lines of these files are added
+    to the log here. A line is kept once, and the lines are ordered by their
+    time. Only the driver calls this, so the log has one writer.
 
     Parameters
     ----------
@@ -156,10 +156,10 @@ def execute(
         The commit of the code, which the stage records in place of the one of
         git: the container has no repository.
     launch_id
-        Name of the launch. The line that the stage adds to the run log goes
-        to ``launches/<directory>/<launch_id>/<stage>`` on the Volume. Modal
-        restarts a preempted container with the same arguments, and a stage
-        that has this file is not run again.
+        Name of the launch. The line of the run log of the stage goes to
+        ``launches/<directory>/<launch_id>/<stage>`` on the Volume, which the
+        stage writes when it passes. Modal restarts a preempted container with
+        the same arguments, and a stage that has this file is not run again.
     force
         Pass ``--force`` to the stage.
     directory
@@ -182,21 +182,15 @@ def execute(
     passed = root / "launches" / directory / launch_id / stage
     if passed.exists():
         return
-    environment = os.environ | container.environment | {"STUDY_COMMIT": commit}
+    environment = (
+        os.environ | container.environment | {"STUDY_COMMIT": commit, "STAGE_LOG": str(passed)}
+    )
     if container.gpu:
         subprocess.run([sys.executable, "-c", container.preflight], env=environment, check=True)  # noqa: S603
-    # A stage works in the root of the Volume, and `paths.ROOT` needs a project marker there.
-    (root / ".here").touch()
+    passed.parent.mkdir(parents=True, exist_ok=True)
     flags = ["--origin", str(origin), "--panel", panel, *(["--force"] if force else [])]
     command = [sys.executable, f"{container.project}/scripts/run.py", stage, *flags]
     process = subprocess.run(command, cwd=root, env=environment, check=False)  # noqa: S603
-    if process.returncode == 0:
-        # `run.run_stage` adds the line of a stage that passed to the log.
-        lines = (root / directory / "runs.jsonl").read_text().splitlines()
-        passed.parent.mkdir(parents=True, exist_ok=True)
-        passed.write_text(
-            [line for line in lines if json.loads(line)["stage"] == stage][-1] + "\n"
-        )
     # Linux counts in KiB. The largest process sizes the memory limit of the container.
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 2**20
     print(f"{stage}: exit code {process.returncode}, largest process {peak:.1f} GiB")
@@ -361,6 +355,8 @@ def drive(
         raise RuntimeError(msg)
     started.parent.mkdir(parents=True, exist_ok=True)
     started.touch()
+    # A stage works in the root of the Volume, and `paths.ROOT` needs a project marker there.
+    (root / ".here").touch()
     merge_run_log(root, directory)
     volume.commit()
     try:
@@ -446,6 +442,7 @@ def launch(
     memory=GPU.memory_mib,
     timeout=GPU.timeout_seconds,
     single_use_containers=True,
+    max_containers=MODAL.gpu_containers,
     volumes={GPU.volume: volume},
 )
 def run_stage_gpu(

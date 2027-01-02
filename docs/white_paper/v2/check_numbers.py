@@ -4617,7 +4617,13 @@ build(
         )
     ],
 )
-container = Path("scripts/names.py").read_text()
+# Version 3 changed the launcher: the container of version 2 is the one of the commit that ran it.
+container = subprocess.run(  # noqa: S603
+    ["git", "show", f"{summary(ORIGINS[0], 'config.json')['commit']}:scripts/names.py"],  # noqa: S607
+    capture_output=True,
+    text=True,
+    check=True,
+).stdout
 check(
     "the container: GPU, CPU cores and GiB of memory (request and limit), JAX and LightGBM processes",
     (
