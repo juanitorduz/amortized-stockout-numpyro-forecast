@@ -10,7 +10,7 @@ The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
 notebook loads go to ``results/origin_<n>/``. Another panel than the default
 ``top_1k`` has its own folder in both (`PANELS`): ``results/v2/origin_<n>/``
-for ``top_5k``.
+for ``top_5k`` and ``results/v3/origin_<n>/`` for ``top_15k``.
 
 The study has four origins (`CONFIGS`). Design choices are made at the
 development origin (day 62). ``lightgbm`` and ``chronos`` must run in separate
@@ -163,11 +163,12 @@ STAGE_FORECASTS = {
 }
 """The forecast file, without its suffix, that each forecasting stage writes."""
 
-Panel = Literal["top_1k", "top_5k", "full", "smoke"]
+Panel = Literal["top_1k", "top_5k", "top_15k", "full", "smoke"]
 
 PANELS: dict[Panel, dict[str, int]] = {
     "top_1k": {},
     "top_5k": {"n_series": 5_000, "n_cold": 1_000},
+    "top_15k": {"n_series": 15_000, "n_cold": 3_000},
     "full": {"n_series": 50_000, "n_cold": 10_000},
     "smoke": {
         "n_series": 200,
@@ -188,9 +189,10 @@ PANELS: dict[Panel, dict[str, int]] = {
 """The settings of `Config` that each panel overrides.
 
 ``top_1k`` is version 1 of the study and takes the defaults. ``top_5k`` is
-version 2. ``full`` is every series that sold before the origin, and it has not
-been run. One in five series is cold in every panel, so a larger panel keeps
-the cold series of a smaller one (`src.data.assign_split_by_stratum`).
+version 2 and ``top_15k`` version 3. ``full`` is every series that sold before
+the origin, and it has not been run. One in five series is cold in every
+panel, so a larger panel keeps the cold series of a smaller one
+(`src.data.assign_split_by_stratum`).
 ``smoke`` rehearses every stage in minutes, for the Modal container: its
 tables mean nothing.
 """
@@ -198,6 +200,7 @@ tables mean nothing.
 PANEL_FOLDERS: dict[Panel, str] = {
     "top_1k": "",
     "top_5k": "v2",
+    "top_15k": "v3",
     "full": "full",
     "smoke": "smoke",
 }
@@ -2048,6 +2051,30 @@ STAGES = {
     "counterfactual_chronos": stage_counterfactual_chronos,
     "score": stage_score,
 }
+
+REQUIRES: dict[str, tuple[str, ...]] = {
+    "panel": (),
+    "warm": ("panel",),
+    "recovery": ("panel", "warm"),
+    "train": ("panel", "warm"),
+    "checks": ("panel", "warm", "train"),
+    "amortized": ("panel", "warm", "train"),
+    "refit": ("panel", "warm"),
+    "timing": ("panel", "warm", "train"),
+    "nixtla": ("panel",),
+    "lightgbm": ("panel",),
+    "chronos": ("panel",),
+    "counterfactual": ("panel", "train", "amortized", "lightgbm"),
+    "counterfactual_chronos": ("panel", "chronos"),
+    "score": tuple(stage for stage in STAGES if stage != "score"),
+}
+"""The stages whose files each stage reads.
+
+A stage can run as soon as these have passed, so two stages that do not read
+from each other can run at once (``scripts/modal_run.py``). ``make study`` runs
+the stages in the order of `STAGES`, which puts every stage after those it
+reads from.
+"""
 
 
 def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
