@@ -20,6 +20,8 @@
 
 The three rehearsals run again from empty folders with the new launcher, with a budget of $2.5$ USD each, as the count of the first one was close to $2$. Origin $62$ does not, as it runs the same code on a path that skips the reading of the log. The rehearsal whose local process we stopped ended on its own, and its driver wrote a run log with a line for each of the $12$ stages that had passed. The first rehearsals cost $3.3$ USD. With them, the launches of version $3$ add up to at most $57$ USD in place of $54$, and the study to $70$ USD.
 
+**Amendment of 2027-01-02, after the rebase onto `main`.** Pull request 19 was merged into `main` as one commit while step 3 ran, and this branch was rebased onto it. A rebase gives every commit a new name: the commit of the code, `7c291e1` when step 3 started, is now `d282196`. The files are the same: `src/` and `scripts/` have the same git tree in both commits (`626ad36` and `5a24a4e`), and `pyproject.toml` and `uv.lock` the same content. `score` refuses stages that name two commits, so every stage of version $3$ records `7c291e1`, the name the first stages recorded, and the later launches pass it to the launcher (`STUDY_COMMIT`). The second rehearsals of the origins $34$, $48$ and $76$ passed their $14$ stages with the launcher as it is now, and LightGBM gave the same forecast bit for bit in both containers at the four origins.
+
 ---
 
 ## 1. Goal and non-goals
