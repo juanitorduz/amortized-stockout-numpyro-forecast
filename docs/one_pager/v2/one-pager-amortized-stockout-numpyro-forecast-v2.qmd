@@ -1,0 +1,225 @@
+---
+# Render from the repository root:
+#   quarto render docs/one_pager/v2/one-pager-amortized-stockout-numpyro-forecast-v2.qmd
+# `make one-pager` renders this page and the image of it in the README.
+# The text is a pitch with sentences of its own, and its numbers are those of the white paper of version 2.
+# docs/white_paper/v2/check_numbers.py builds every number and the table from results/v2/, and with --pages
+# checks that the PDF has one page.
+# The diagram is fig-pipeline of the white paper. The two figures are embedded from the executed notebook of version 2.
+title-meta: "Amortized Cold-Start Forecasts of Retail Demand Under Stockouts: One-Pager"
+author-meta: "Juan Orduz"
+format:
+  pdf:
+    documentclass: extarticle
+    papersize: a4
+    fontsize: 9pt
+    geometry:
+      - margin=1.05cm
+    pagestyle: empty
+    colorlinks: true
+    include-in-header:
+      text: |
+        % An embedded notebook figure carries its size in pixels, so every image takes the width of its container.
+        \usepackage{letltxmacro}
+        \usepackage{adjustbox}
+        \LetLtxMacro{\originalincludegraphics}{\includegraphics}
+        \renewcommand{\includegraphics}[2][]{\originalincludegraphics[width=\linewidth]{#2}}
+        % The bottom row of the figure of the counterfactuals, without its top row and its legend.
+        \newcommand{\onlylifts}{\renewcommand{\includegraphics}[2][]{\adjustbox{trim=0pt {0.085\height} 0pt {0.497\height},clip,width=\linewidth}{\originalincludegraphics{##2}}}}
+        \usepackage[font=small,skip=2pt]{caption}
+        \usepackage[compact]{titlesec}
+        \titleformat*{\section}{\normalsize\bfseries}
+        \titlespacing*{\section}{0pt}{5pt}{1.5pt}
+        \usepackage{booktabs,array,colortbl}
+        \usepackage{enumitem,multicol}
+        \setlength{\multicolsep}{2pt}\setlength{\columnsep}{4pt}\setlength{\premulticols}{0pt}\setlength{\postmulticols}{0pt}
+        \setlist{nosep,leftmargin=*,labelsep=3pt}
+        \usepackage{tikz}
+        \usetikzlibrary{positioning,arrows.meta,calc,decorations.pathreplacing}
+        \definecolor{C0}{HTML}{2A2EEC}
+        \definecolor{C1}{HTML}{FA7C17}
+        \definecolor{C2}{HTML}{328C06}
+        \tikzset{
+          box/.style={draw=#1, fill=#1!12, rounded corners=2pt, line width=0.8pt, align=center, font=\small, execute at begin node={\hyphenpenalty 10000 \exhyphenpenalty 10000 }, text width=2.05cm, minimum height=0.8cm, inner sep=2pt},
+          box/.default=black,
+          data/.style={box=black, fill=white},
+          flow/.style={-{Stealth[length=5pt]}, line width=0.7pt},
+          stage/.style={font=\small\itshape},
+        }
+        \setlength{\parskip}{0pt}
+        \setlength{\parindent}{0pt}
+        \setlength{\topsep}{2pt}
+        \linespread{0.955}
+        % A square box: the model formula and the takeaway of the conclusion.
+        \newcommand{\squarebox}[1]{{\setlength{\fboxsep}{4pt}\setlength{\fboxrule}{0.8pt}\fcolorbox{C0}{C0!8}{#1}}}
+---
+
+```{=latex}
+{\Large\bfseries Amortized Cold-Start Forecasts of Retail Demand Under Stockouts}\hfill{\footnotesize Juan Orduz, January 2027 (\href{https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/docs/white_paper/v2/amortized-stockout-numpyro-forecast-v2.pdf}{white paper v2})}
+\par\vspace{2pt}\hrule\vspace{4pt}
+```
+
+We study a Bayesian time series model of retail demand on the [FreshRetailNet-50K](https://huggingface.co/datasets/Dingdong-Inc/FreshRetailNet-50K) dataset. We are interested in three requirements:
+
+1. We need **accurate forecasts** of the next $14$ days, with intervals that contain the sales as often as they should (coverage).
+2. We need to **understand the impact of the availability** on the sales (interpretability), as an empty shelf hides demand.
+3. We need **forecasts for products with a short history**, as a new product has only a few days of sales.
+
+For this purpose, we compare four approaches:
+
+- The **refit** fits our Bayesian model to every batch of new series with stochastic variational inference (SVI).
+- The **network** is the **amortized** Bayesian model. It returns the posterior of the same model without a new fit.
+- **LightGBM** is a tree-based model that we train on the series with a long history.
+- **Chronos-2** is a pretrained model that we use without any training.
+
+```{=latex}
+\vspace{2pt}
+```
+
+The amortization has three steps. First, we fit the model to $4{,}000$ **warm** series, which have a long history. This fit gives the **population prior**, which describes a typical series. Second, we simulate many series from this prior and train a neural network on them. Third, the network reads the few days of sales of a new (**cold**) series, its **context**, and returns the posterior in a single pass. We test this at four forecast dates, each with $1{,}000$ cold series: best sellers whose older sales we hide. **In this proof of concept, the amortized Bayesian model is the one that best balances the three requirements.**
+
+```{=latex}
+\par
+\begin{center}
+\begin{tikzpicture}[node distance=0.42cm, box/.append style={minimum height=0.72cm}]
+  \node[data] (warm) {$4{,}000$ warm series};
+  \node[box=C1, right=of warm] (fit) {Warm fit (SVI)};
+  \node[box=C0, right=of fit] (prior) {Population prior};
+  \node[box=C0, right=of prior] (sim) {Simulated series};
+  \node[box=C0, right=of sim] (net) {Network};
+  \node[box=C2, right=of net] (post) {Posterior of the cold series};
+  \node[box=C2, right=of post] (fc) {Forecast of the next $14$ days};
+  \node[data, below=0.18cm of net] (cold) {Context of a cold series};
+  \node[box=C1, dashed, below=0.18cm of post] (refit) {Refit (SVI)};
+  \draw[flow] (warm) -- (fit);
+  \draw[flow] (fit) -- (prior);
+  \draw[flow] (prior) -- (sim);
+  \draw[flow] (sim) -- (net);
+  \draw[flow] (net) -- (post);
+  \draw[flow] (post) -- (fc);
+  \draw[flow] (cold) -- (net);
+  \draw[flow, dashed] (cold) -- (refit);
+  \draw[flow, dashed] (refit) -- (post);
+  \draw[flow, dashed] (prior.south) |- ($(refit.south)+(0,-0.15)$) -- (refit.south);
+  \draw[decorate, decoration={brace, amplitude=3pt}] ($(warm.north west)+(0,0.08)$) -- ($(net.north east)+(0,0.08)$) node[midway, above=3pt, stage] {once per forecast date};
+  \draw[decorate, decoration={brace, amplitude=3pt}] ($(post.north west)+(0,0.08)$) -- ($(fc.north east)+(0,0.08)$) node[midway, above=3pt, stage] {for every new series};
+\end{tikzpicture}
+\end{center}
+```
+
+# Interpretability
+
+```{=latex}
+\vspace{-7pt}
+\begin{minipage}[t]{0.225\linewidth}\vspace{0pt}
+```
+
+{{< embed ../../../notebooks/v2/amortized_cold_start.ipynb#white-paper-availability-factor >}}
+
+```{=latex}
+\captionof{figure}{Tailor-made availability factor, set by hand (base prior) or learned (population prior).}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.755\linewidth}\vspace{0pt}
+```
+
+We do not want the model to read an empty shelf as low demand. Hence, we write the expected sales of a day as a product of three terms:
+
+```{=latex}
+\par\vspace{2pt}{\centering\squarebox{$\text{expected sales} = \text{scale} \times \text{availability factor} \times \text{demand}$}\par}\vspace{2pt}
+```
+
+The **scale** is the sales of an average day. The **demand** is what the series would sell with full availability, in units of an average day. The **availability factor** is the share of this demand that is sold.
+
+```{=latex}
+\vspace{3pt}
+```
+
+We tailor this factor to our intuition (Figure 1). With full availability, we forecast the unconstrained demand. With zero availability, the sales should be close to zero (residual sales can remain). In between, the curve varies continuously and saturates, as the first hours on the shelf sell the most. At the latest forecast date, a typical series sells $73.7\%$ of its demand at half availability and only $5.0\%$ on a day without recorded stock. Hence, the parameters of this curve give us the cost of a stockout.
+
+```{=latex}
+\end{minipage}
+```
+
+# Counterfactuals
+
+```{=latex}
+\vspace{-7pt}
+\begin{minipage}[t]{0.41\linewidth}\vspace{0pt}
+```
+
+A retailer wants to optimize the shelf (see [From Forecasts to Decisions](https://juanitorduz.github.io/forecast_to_decision/)). Hence, we need to understand how the availability of a product changes its sales. We forecast every cold series under its **plan** (the mean availability of the last $7$ days) and under full availability. The **lift** is the relative change between the two. We would expect that more availability never lowers the sales. The structure of the Bayesian model guarantees this, as its availability factor can only rise with the availability.
+
+```{=latex}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.57\linewidth}\vspace{0pt}
+{\onlylifts
+{\small\bfseries\hspace*{0.208\linewidth}\clap{Network}\hspace*{0.312\linewidth}\clap{LightGBM}\hspace*{0.312\linewidth}\clap{Chronos-2}}\par
+```
+
+{{< embed ../../../notebooks/v2/amortized_cold_start.ipynb#white-paper-counterfactual >}}
+
+```{=latex}
+\par}
+\captionof{figure}{The lift of each cold series at the four dates, with $28$ days of context. The axis ends at $100\%$, and $9$ series of the network, $4$ of LightGBM and $1$ of Chronos-2 are above it. For LightGBM, we use the model trained on the recorded availability.}
+\end{minipage}
+\par\vspace{2pt}
+```
+
+The parameters of the model also give the size of this effect. LightGBM and Chronos-2 read the availability as one more input, and nothing in them fixes the direction of its effect. Both lower the forecast of many series when we add stock, which is the wrong sign. LightGBM does so for $47.5\%$ to $68.0\%$ of the series, by at most $16.3\%$. Chronos-2 does so for $22.0\%$ to $35.3\%$, and it reacts much less: for a plan below $80\%$ its median lift is $1.1\%$ to $3.0\%$, against $13.2\%$ to $14.5\%$ for the network.
+
+```{=latex}
+\par\vspace{-3pt}
+\begin{minipage}[t]{0.49\linewidth}\vspace{0pt}
+```
+
+# Accuracy, Coverage and Cost
+
+**Accuracy is not the main dimension we are interested in**, but a forecast still has to be good. Amortizing a fitted model gives good forecasts, as the network is as accurate as the refit when both read a planned availability. There is no absolute winner (Table 1): on May 29 LightGBM is more accurate (the network's score is $8.1\%$ higher), the only decided verdict between the two that holds when we resample products. With $3$ days of sales, the network is the only method whose score is among the two lowest at every date.
+
+```{=latex}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}\vspace{6pt}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrl}
+\toprule
+ & \multicolumn{4}{c}{Score at each forecast date} & Sales inside the \\
+\cmidrule(lr){2-5}
+ & May 1 & May 15 & May 29 & June 12 & $90\%$ interval \\
+\midrule
+Network & $\mathbf{0.881}$ & $0.778$ & $0.782$ & $\mathbf{0.834}$ & $91.0\%$ to $95.0\%$ \\
+Refit & $0.888$ & $0.785$ & $0.785$ & $0.841$ & $88.8\%$ to $94.0\%$ \\
+LightGBM & $0.973$ & $\mathbf{0.773}$ & $\mathbf{0.723}$ & $0.863$ & \cellcolor{C1!30}$76.8\%$ to $86.5\%$ \\
+Chronos-2 & $0.945$ & $0.904$ & $0.839$ & $0.904$ & $91.1\%$ to $94.3\%$ \\
+\bottomrule
+\end{tabular}
+\captionof{table}{The score (CRPS, lower is better) averaged over $3$, $7$, $14$ and $28$ days of context. Bold marks the lowest score of a date. Orange marks intervals too narrow at every date.}
+\end{minipage}
+\par\vspace{1pt}
+```
+
+A $90\%$ interval should contain about $90\%$ of the sales. **LightGBM is not well calibrated**, as its intervals contain only $76.8\%$ to $86.5\%$. Those of the network contain $91.0\%$ to $95.0\%$. They are too wide with $3$ days of sales and miss on the days with a stockout, so we would check them before we set a safety stock. For $1{,}000$ new series the refit takes about $29$ seconds, and the network about $2.4$ seconds. The simulation and the training (about $5$ minutes per date) pay off after $10{,}600$ to $12{,}000$ new series in batches of $1{,}000$.
+
+# Conclusions and Next Steps
+
+```{=latex}
+\squarebox{\parbox{\dimexpr\linewidth-9.6pt\relax}{\centering\bfseries In these experiments, the amortized Bayesian model is the best one to balance the requirements: accuracy, interpretability, coverage and forecasts for short time series.}}
+\par\vspace{2pt}
+```
+
+LightGBM has the lowest score at two dates, but neither it nor Chronos-2 states how the availability acts on the sales. The refit does, but it needs a new fit for every batch of new series. For more details, see the [extended white paper](https://github.com/juanitorduz/amortized-stockout-numpyro-forecast/blob/main/docs/white_paper/v2/amortized-stockout-numpyro-forecast-v2.pdf). Our next steps are:
+
+```{=latex}
+\begin{multicols}{3}\raggedright
+```
+
+1. Run the study on all $50{,}000$ series.
+2. Train one network for several dates.
+3. Compare against [`pymc-pfn-core`](https://github.com/pymc-labs/pymc-pfn-core).
+4. Bring the simulator closer to the data.
+5. Test on held-out products.
+6. Add the price to the model.
+
+```{=latex}
+\end{multicols}
+```
