@@ -1,0 +1,357 @@
+{
+  "source": "modal billing report --for 'this month' --json and modal app list --json, read on 2027-01-02, apps named amortized-stockout",
+  "container": "one L4 GPU, 8 cores and 32 GiB requested (scripts/names.py)",
+  "currency": "USD",
+  "rates_usd_per_hour": {
+    "gpu_l4": 0.74,
+    "cpu_core": 0.0473,
+    "memory_gib": 0.008
+  },
+  "total_usd": 12.8579,
+  "launches": [
+    {
+      "app_id": "ap-k3ECfVPTCg35JDn02oQldu",
+      "panel": "smoke",
+      "origin": 76,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks",
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.6299,
+      "hours": 0.4444,
+      "largest_process_gib": 5.8,
+      "note": "rehearsal with one JAX process"
+    },
+    {
+      "app_id": "ap-NkcsaZbXnREOtw2lD5gMHS",
+      "panel": "smoke",
+      "origin": 48,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks",
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm",
+        "chronos"
+      ],
+      "usd": 0.5953,
+      "hours": 0.4108,
+      "largest_process_gib": 5.7,
+      "note": "rehearsal with three JAX processes and no command buffers, stopped in counterfactual"
+    },
+    {
+      "app_id": "ap-dTE99rvMmKV4LfvZ9HRjRi",
+      "panel": "smoke",
+      "origin": 34,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks",
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.5872,
+      "hours": 0.4225,
+      "largest_process_gib": 5.8,
+      "note": "the container was preempted once and started again"
+    },
+    {
+      "app_id": "ap-HzFZ2OZy5Cw7lLZ0OUzvxy",
+      "panel": "smoke",
+      "origin": 48,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks",
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.5918,
+      "hours": 0.4208,
+      "largest_process_gib": 5.8,
+      "note": ""
+    },
+    {
+      "app_id": "ap-0skKI3IXvpGEdaSdF7c1ts",
+      "panel": "smoke",
+      "origin": 62,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train"
+      ],
+      "usd": 0.1792,
+      "hours": 0.1431,
+      "largest_process_gib": 5.8,
+      "note": "rehearsal with three JAX processes, stopped in checks by a segmentation fault"
+    },
+    {
+      "app_id": "ap-au5g5FHrOgtNY5MLVlbZgW",
+      "panel": "smoke",
+      "origin": 62,
+      "stages": [
+        "checks",
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.4989,
+      "hours": 0.3408,
+      "largest_process_gib": 5.7,
+      "note": ""
+    },
+    {
+      "app_id": "ap-jvGUX3PvAdHM97xGpd4pr5",
+      "panel": "top_5k",
+      "origin": 34,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks"
+      ],
+      "usd": 0.7232,
+      "hours": 0.5281,
+      "largest_process_gib": 7.7,
+      "note": ""
+    },
+    {
+      "app_id": "ap-5BqwBGR45PxNba2Zg2pBT4",
+      "panel": "top_5k",
+      "origin": 34,
+      "stages": [
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla"
+      ],
+      "usd": 0.5702,
+      "hours": 0.4169,
+      "largest_process_gib": 6.9,
+      "note": ""
+    },
+    {
+      "app_id": "ap-Z3WOcJ8m5WTUK7jAQckUQt",
+      "panel": "top_5k",
+      "origin": 34,
+      "stages": [
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos"
+      ],
+      "usd": 0.6126,
+      "hours": 0.4025,
+      "largest_process_gib": 6.5,
+      "note": ""
+    },
+    {
+      "app_id": "ap-BRVjxcqabWnvP2H5oRtTv5",
+      "panel": "top_5k",
+      "origin": 34,
+      "stages": [
+        "score"
+      ],
+      "usd": 0.0404,
+      "hours": 0.0314,
+      "largest_process_gib": 6.0,
+      "note": ""
+    },
+    {
+      "app_id": "ap-FZkAduqCdnNNCRxgtDpuXS",
+      "panel": "top_5k",
+      "origin": 48,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks"
+      ],
+      "usd": 0.7146,
+      "hours": 0.5219,
+      "largest_process_gib": 7.8,
+      "note": ""
+    },
+    {
+      "app_id": "ap-MSQz8RFG9XYO9SArrUqzHH",
+      "panel": "top_5k",
+      "origin": 48,
+      "stages": [
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla"
+      ],
+      "usd": 0.5756,
+      "hours": 0.4206,
+      "largest_process_gib": 7.1,
+      "note": ""
+    },
+    {
+      "app_id": "ap-ZaV2hxPAQUKIRCP5gAr8Sa",
+      "panel": "top_5k",
+      "origin": 48,
+      "stages": [
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.6191,
+      "hours": 0.3953,
+      "largest_process_gib": 6.6,
+      "note": ""
+    },
+    {
+      "app_id": "ap-igONSB1GsaygEHIq5KMtfA",
+      "panel": "top_5k",
+      "origin": 62,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks"
+      ],
+      "usd": 1.2606,
+      "hours": 0.9203,
+      "largest_process_gib": 8.7,
+      "note": ""
+    },
+    {
+      "app_id": "ap-v56wKeOUUcp7kqKMUXExG6",
+      "panel": "top_5k",
+      "origin": 62,
+      "stages": [
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla",
+        "lightgbm"
+      ],
+      "usd": 1.5469,
+      "hours": 1.0467,
+      "largest_process_gib": 8.2,
+      "note": "cancelled during chronos when the local client was stopped after 60 minutes"
+    },
+    {
+      "app_id": "ap-hrPUOSeG2b29qisMFoaeWQ",
+      "panel": "top_5k",
+      "origin": 62,
+      "stages": [
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 0.4202,
+      "hours": 0.3075,
+      "largest_process_gib": 6.8,
+      "note": ""
+    },
+    {
+      "app_id": "ap-SEqIgjcL1eXNj3xM0Tz2SQ",
+      "panel": "top_5k",
+      "origin": 76,
+      "stages": [
+        "panel",
+        "warm",
+        "recovery",
+        "train",
+        "checks"
+      ],
+      "usd": 0.8374,
+      "hours": 0.6111,
+      "largest_process_gib": 8.0,
+      "note": ""
+    },
+    {
+      "app_id": "ap-6VlEobfxg2bhz9zxNg1XyA",
+      "panel": "top_5k",
+      "origin": 76,
+      "stages": [
+        "amortized",
+        "refit",
+        "timing",
+        "nixtla"
+      ],
+      "usd": 0.6475,
+      "hours": 0.4744,
+      "largest_process_gib": 7.9,
+      "note": ""
+    },
+    {
+      "app_id": "ap-DKtcyXhmY5BBLiTZQxljk1",
+      "panel": "top_5k",
+      "origin": 76,
+      "stages": [
+        "lightgbm",
+        "chronos",
+        "counterfactual",
+        "counterfactual_chronos",
+        "score"
+      ],
+      "usd": 1.1383,
+      "hours": 0.7269,
+      "largest_process_gib": 6.6,
+      "note": ""
+    },
+    {
+      "app_id": "ap-b0u2qQp553RMDO3L6aRsF1",
+      "panel": "smoke",
+      "origin": 48,
+      "stages": [
+        "diagnostic"
+      ],
+      "usd": 0.069,
+      "hours": 0.0667,
+      "largest_process_gib": null,
+      "note": "diagnostic of the forecast that differed in one cell"
+    }
+  ]
+}
