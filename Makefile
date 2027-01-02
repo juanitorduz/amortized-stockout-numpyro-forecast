@@ -16,7 +16,8 @@ prek: ## ruff, ty and the file checks
 	uv run prek run --all-files
 
 ORIGIN ?= 62
-PANEL ?= top_5k
+PANEL ?= top_15k
+BUDGET ?= 2
 FORCE ?=
 STAGES = panel warm recovery train checks amortized refit timing nixtla lightgbm chronos counterfactual counterfactual_chronos score
 
@@ -26,8 +27,8 @@ study: ## run every stage for one origin (34, 48, 62, 76): make study ORIGIN=62.
 		uv run python scripts/run.py $$stage --origin $(ORIGIN) $(if $(filter-out 0,$(FORCE)),--force) || exit 1; \
 	done
 
-run: ## run the stages of one origin on a GPU in Modal: make run ORIGIN=62. PANEL=smoke rehearses the container, STAGES="refit score" runs those stages only, FORCE=1 runs an origin again
-	uv run modal run --detach scripts/modal_run.py --origin $(ORIGIN) --panel $(PANEL) --stages "$(STAGES)" $(if $(filter-out 0,$(FORCE)),--force)
+run: ## run the stages of one origin in Modal, one container per stage: make run ORIGIN=62 BUDGET=9. The launch stops at BUDGET USD, PANEL=smoke rehearses the launcher, STAGES="refit score" runs those stages only, FORCE=1 runs an origin again
+	uv run modal run --detach scripts/modal_run.py --origin $(ORIGIN) --panel $(PANEL) --stages "$(STAGES)" --budget $(BUDGET) $(if $(filter-out 0,$(FORCE)),--force)
 
 NOTEBOOK ?= notebooks/v2/amortized_cold_start.ipynb
 

@@ -27,5 +27,5 @@ repos:
       - id: check-toml
       - id: check-yaml
       - id: check-added-large-files
-        # The tables of version 2 have one row per cold series, and there are 1,000 of them.
-        exclude: ^(notebooks/|uv\.lock$|docs/(white_paper|one_pager)/.*\.pdf$|results/.*counterfactual\.parquet$|results/v2/.*\.parquet$)
+        # The tables of the versions 2 and 3 have one row per cold series: 1,000 and 3,000 of them.
+        exclude: ^(notebooks/|uv\.lock$|docs/(white_paper|one_pager)/.*\.pdf$|results/.*counterfactual\.parquet$|results/v[23]/.*\.parquet$)

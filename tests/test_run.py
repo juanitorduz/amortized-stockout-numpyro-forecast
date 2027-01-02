@@ -2,7 +2,9 @@
 
 import json
 import shutil
+from collections.abc import Callable
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -50,6 +52,37 @@ class Recorder:
             raise ValueError(msg)
 
 
+def _study_files() -> set[Path]:
+    return {
+        path
+        for folder in ("outputs", "results")
+        for path in Path(folder).rglob("*")
+        if path.is_file()
+    }
+
+
+def _run_stage_with_its_inputs_only(
+    run_stage: Callable[..., None],
+    requires: dict[str, tuple[str, ...]],
+    written: dict[str, set[Path]],
+    cfg: Any,
+    stage: str,
+) -> None:
+    """Run a stage while the files of the stages it does not name in ``REQUIRES`` are hidden."""
+    hidden = [
+        path for other, paths in written.items() if other not in requires[stage] for path in paths
+    ]
+    for path in hidden:
+        path.rename(path.with_name(f"{path.name}-hidden"))
+    before = _study_files()
+    try:
+        run_stage(cfg, stage)
+        written[stage] = _study_files() - before
+    finally:
+        for path in hidden:
+            path.with_name(f"{path.name}-hidden").rename(path)
+
+
 def _write_records(run: ModuleType, cfg: Any) -> None:
     """Write the record of every stage and an empty file per forecasting stage."""
     for stage in run.STAGES:
@@ -70,9 +103,16 @@ def cfg(run: ModuleType) -> Any:
 
 @pytest.fixture(scope="module")
 def study(run: ModuleType, cfg: Any, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Run every stage, with a stand-in for the Chronos-2 weights."""
+    """Run every stage, with a stand-in for the Chronos-2 weights.
+
+    A stage finds only the files of the stages it names in ``REQUIRES``: the
+    launcher on Modal starts it as soon as those have passed.
+    """
     directory = tmp_path_factory.mktemp("study")
-    return run_small_study(run, directory, cfg, STAGES, make_raw(n_series=12, n_days=36))
+    isolated = partial(_run_stage_with_its_inputs_only, run.run_stage, run.REQUIRES, {})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run, "run_stage", isolated)
+        return run_small_study(run, directory, cfg, STAGES, make_raw(n_series=12, n_days=36))
 
 
 @pytest.fixture(scope="module")
@@ -281,7 +321,18 @@ def test_only_the_default_panel_writes_to_the_folders_of_version_1(run: ModuleTy
         Path("results/v2/origin_62"),
         Path("outputs/v2/origin_62"),
     )
+    assert (results["top_15k"], outputs["top_15k"]) == (
+        Path("results/v3/origin_62"),
+        Path("outputs/v3/origin_62"),
+    )
     assert len(set(results.values())) == len(set(outputs.values())) == len(run.PANELS)
+
+
+def test_every_stage_comes_after_the_stages_it_reads_from(run: ModuleType) -> None:
+    stages = list(run.STAGES)
+    assert list(run.REQUIRES) == stages
+    for stage, needs in run.REQUIRES.items():
+        assert all(stages.index(need) < stages.index(stage) for need in needs)
 
 
 def test_a_stage_runs_once_at_an_origin_that_is_not_the_development_origin(
