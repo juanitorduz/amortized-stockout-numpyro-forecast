@@ -1,0 +1,50 @@
+{
+  "origin": 62,
+  "dynamics": [
+    "base",
+    "fitted"
+  ],
+  "development": true,
+  "panel": "top_15k",
+  "network_seeds": 5,
+  "svi_seeds": 3,
+  "split_seed": 20261110,
+  "n_series": 15000,
+  "n_cold": 3000,
+  "horizon": 14,
+  "contexts": [
+    3,
+    7,
+    14,
+    28
+  ],
+  "k_max": 28,
+  "timing_context": 14,
+  "warm_steps": 60000,
+  "refit_steps": 60000,
+  "posterior_draws": 200,
+  "forecast_draws": 500,
+  "simulations_per_k": 4096,
+  "validation_per_k": 256,
+  "check_simulations": 2000,
+  "epochs": 40,
+  "batch_size": 256,
+  "chronos_batch_size": 100,
+  "bootstrap_resamples": 10000,
+  "commit": "7c291e13a8f73b6b34d282366711a3a1b79d9bd9",
+  "stage_seconds": {
+    "panel": 4.058445868,
+    "warm": 987.871741646,
+    "recovery": 368.958693004,
+    "train": 1829.324184949,
+    "checks": 955.856552415,
+    "amortized": 551.6869194020001,
+    "refit": 1810.229748872,
+    "timing": 203.466158647,
+    "nixtla": 327.860328511,
+    "lightgbm": 1340.042311142,
+    "chronos": 806.8905558429999,
+    "counterfactual": 1298.924081561,
+    "counterfactual_chronos": 123.65324563799999
+  }
+}
