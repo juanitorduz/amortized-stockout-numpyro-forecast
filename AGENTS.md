@@ -8,6 +8,8 @@ A study of amortized Bayesian inference for cold-start demand forecasting on [Fr
 
 The package in `src/` computes; the notebook in `notebooks/` explains and plots. `scripts/run.py` runs the stages and writes the small tables in `results/` that the notebook loads.
 
+The study has two versions. Version $1$ is the panel of the top $1{,}000$ series (`--panel top_1k`, the default), run on a laptop: `results/origin_<n>/`, `notebooks/amortized_cold_start.ipynb`, `docs/white_paper/v1/` and `docs/one_pager/v1/`. Version $2$ is the top $5{,}000$ series (`--panel top_5k`), run on a GPU in Modal with `scripts/modal_run.py`: `results/v2/origin_<n>/`, `notebooks/v2/`, `docs/white_paper/v2/` and `docs/one_pager/v2/`. The files of version $1$ stay as they are. `docs/plan.md` and `docs/plan_v2.md` are the plans.
+
 ## Do not write what a library provides
 
 The package is glue around libraries. Before you write a function, check that none of these has it:
@@ -30,7 +32,8 @@ The package is glue around libraries. Before you write a function, check that no
 - **Names:** the columns, sites, coordinates, method labels, dictionary keys and download locations of `src/` live in `src/names.py`, each as a `Final` string attribute of a plain class (`Column.DS`, `Site.LEVEL`, `Method.LIGHTGBM`). The ordered tuples built from them (`INPUTS`, `COORDINATES`, `TARGETS`) are there too. Code in `src/` imports the constant. The tests spell the stored values, to pin them. The values never change, since the tables in `results/` store them. An option of a `Literal` hint and a helper column of one module stay literals. The fields of the pandera models in `src/schemas.py` spell the columns too, so a new column goes in both files. A numeric setting stays in the module that uses it, except `DAYS_PER_WEEK` and `QUANTILES`, from which names are built.
 - **Constants:** a module constant of `src/` has no leading underscore (`LINKS`, not `_LINKS`) and a docstring below it.
 - **Types:** the type aliases (`Posterior`, `Information`) and the `NamedTuple` containers (`MultivariateNormalPrior`, `PanelArrays`) of `src/` live in `src/types.py`. Neither `src/names.py` nor `src/types.py` imports from the package or holds a function, so they have no test file of their own.
-- **Paths:** the root of the repository is `ROOT` in `scripts/paths.py`. The folders `outputs/` and `results/` are relative to the working directory, since the tests run the stages in a temporary folder.
+- **Paths:** the root of the repository is `ROOT` in `scripts/paths.py`. The folders `outputs/` and `results/` are relative to the working directory, since the tests run the stages in a temporary folder and the Modal container runs them in its Volume. A panel other than `top_1k` has a folder of its own in both (`PANEL_FOLDERS` in `scripts/run.py`).
+- **Modal:** the names and the settings of the launcher (the app, the Volume, the container and its limits) are the named tuples of `scripts/names.py`. `scripts/modal_run.py` is the only module that imports `modal`, and it imports neither `scripts/run.py` nor JAX at module level. Its behavior is in plain functions that take the Volume and the remote call as parameters.
 - **Integer literals:** write integers with four or more digits with underscore separators (`60_000`).
 - **Runtime type checks:** `src/__init__.py` installs the jaxtyping import hook with beartype, so every function is checked at call time without a decorator. A module is only checked if it is imported inside the `install_import_hook` block: add every new module there.
 - **Optional libraries:** `torch`, `chronos`, `statsforecast`, `mlforecast` and `lightgbm` are imported inside the functions that use them. `import src` must load none of them (CI checks this). LightGBM and torch must not be imported in one process on macOS: they ship two OpenMP runtimes and crash.
@@ -48,7 +51,7 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## Tests
 
-`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Four files stand apart. `tests/test_typecheck.py` checks the import hook of `src/__init__.py`. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests.
+`uv run pytest` runs the suite; `make tests` runs it in parallel and keeps a test file on one worker. One test file per `src` module, with the same name (`src/model.py` and `tests/test_model.py`). Five files stand apart. `tests/test_typecheck.py` checks the import hook of `src/__init__.py`. `tests/test_run.py` and `tests/test_run_leaks.py` run the stages of `scripts/run.py`. `tests/test_benchmarks_network.py` holds the test that loads the Chronos-2 weights, so that torch never shares a process with the LightGBM tests. `tests/test_modal_run.py` runs the Modal launcher with a fake Volume and a recorder of the processes.
 
 - A test checks behavior a user of the function could get wrong or rely on: a value on rows you can check by hand, a boundary, an invariant, an error. Do not test that a function forwards its arguments, that an output is non-empty, or the text of the source.
 - Before you add a test, break the code it protects and run the suite. The new test must fail, and if an existing test fails too, you do not need the new one. Do not test what a library does or repeat a declaration (the range of a schema column), and add a parameter case only for a new path or a boundary.
@@ -57,7 +60,8 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## The study protocol
 
-- The study has four forecast origins (`CONFIGS` in `scripts/run.py`). Design choices are made at the development origin (`--origin 62`). At the other origins a stage runs once: `scripts/run.py` refuses to run it again without `--force`. Every stage run adds a line to `results/origin_<n>/runs.jsonl`, which is committed. After a failure, run the remaining stages one by one (`uv run python scripts/run.py <stage> --origin <n>`): `make study` starts again at `panel` and is refused there.
+- The study has four forecast origins (`CONFIGS` in `scripts/run.py`). Design choices are made at the development origin (`--origin 62`). At the other origins a stage runs once: `scripts/run.py` refuses to run it again without `--force`. Every stage run adds a line to the `runs.jsonl` of the origin (`results/origin_<n>/`, or `results/v2/origin_<n>/` for version $2$), which is committed. After a failure, run the remaining stages one by one (`uv run python scripts/run.py <stage> --origin <n>`): `make study` starts again at `panel` and is refused there. On Modal, `make run ORIGIN=<n> STAGES="<the stages that are left>"` does the same.
+- A run on Modal costs money. Rehearse the container first (`make run PANEL=smoke ORIGIN=<n>`), set the limits of the container in `scripts/names.py` before the first stage, and read the bill of the app when a launch ends (`uv run modal billing report`). A change of `scripts/names.py` is a change of the code: every stage of the origin runs again. A launch can be canceled when its local client is interrupted, so pass fewer `STAGES` when the client has a time limit, and check `uv run modal app list` before you launch again. `results/v2/billing.json` holds the bill of version $2$, one entry per launch, written by hand from `modal billing report --json` and `modal app list --json`.
 - The order is kept in the history. Commit the plan (`docs/`) first, then the code, then the tables of the development origin, then the tables of each other origin in a commit of its own, then the notebook and the README.
 - Every stage records the commit and the configuration it ran with. `score` refuses to write the tables when a record is missing or when the stages disagree, so commit before you run a stage whose results you keep.
 - A change to a benchmark is one of two kinds. A correctness fix (the benchmark did not get what a forecast is served) is adopted whatever it does to the score, and its effect is reported. A variant is added as a row of its own at every origin. It does not replace a row.
@@ -66,7 +70,7 @@ The package is glue around libraries. Before you write a function, check that no
 
 ## The notebook
 
-Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Once the `.ipynb` exists, edit the `.py` script, write it back with `uv run jupytext --update --to notebook notebooks/<name>.py`, which keeps the cell ids, and execute the notebook with `make notebook`. Only the executed `.ipynb` is committed.
+Write `notebooks/<name>.py` in the jupytext `py:percent` format, then convert and execute it with `uv run jupytext --to notebook --execute notebooks/<name>.py`. Once the `.ipynb` exists, edit the `.py` script, write it back with `uv run jupytext --update --to notebook notebooks/<name>.py`, which keeps the cell ids, and execute the notebook with `make notebook` (the notebook of version $2$, `notebooks/v2/amortized_cold_start.ipynb`). Only the executed `.ipynb` is committed.
 
 - `az.style.use("arviz-darkgrid")`. Multi-panel figures use `layout="constrained"`.
 - No `print` in code cells, no `plt.show()`, no global `pl.Config` calls. Put a summary number in the title or as an annotation of the figure it describes. A short preview of a table (`df.head()`) is fine: round its numbers and keep it short.
@@ -160,17 +164,17 @@ Four mechanical rules hold everywhere:
 
 ## The white paper
 
-`docs/white_paper/v1/` holds the Quarto source of the paper and its PDF. The comments at the top of the `.qmd` say how to render it and how its figures and tables are built. Copy an existing table when you add one, as a pandoc pipe table cannot float and leaves the rest of its page empty.
+Each version has its paper: `docs/white_paper/v1/` and `docs/white_paper/v2/` hold the Quarto source and its PDF. The comments at the top of the `.qmd` say how to render it and how its figures and tables are built. Copy an existing table when you add one, as a pandoc pipe table cannot float and leaves the rest of its page empty.
 
-- The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v1/check_numbers.py`: it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table.
-- Check every page of the render with `uv run python docs/white_paper/v1/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
+- The numbers and the tables are typed into the source. Before you commit, run `uv run python docs/white_paper/v2/check_numbers.py` (and the one of `v1/` when you touch version $1$): it recomputes each number, each table and each comparative word ("mostly", "never") from `results/`. With `--tables` it prints the lines of every table. The check of version $2$ reads `results/v2/`, and `results/origin_<n>/` for the comparison of the two versions.
+- Check every page of the render with `uv run python docs/white_paper/v2/check_numbers.py --pages`: the largest blank gap of a page is at most a quarter of the text height, except on the last page, and no table is split.
 - The paper names a section as "the [*Amortization*](#sec-amortization) section", with a link. A heading that starts with "The" loses its article in the mention ("the *Availability Factor* section").
 - Accuracy is one dimension of the comparison, next to what we can read from the parameters of a method and to how it answers a question about an intervention. A verdict is about accuracy alone, so do not write that a method "wins".
 - The paper opens with an abstract (`abstract:` in the header): one paragraph that opens with what we study ("We study ..."), and then gives the need behind it, the results with their limits and the takeaway. The cap of four sentences per paragraph does not apply to it.
 - The caption of a table is below the table, as that of a figure (`tbl-cap-location: bottom`).
 - The paper has an unnumbered *References* section before the *Appendix*, with one line per source that the text cites. Check the first author of every reference against its source.
 - The two diagrams are TikZ pictures in the `.qmd`, in the first colors of the `arviz-darkgrid` palette. The figures of results come from the notebook.
-- `docs/one_pager/v1/` holds a one-page pitch of the paper: the amortized model is the best balance of accuracy, interpretability, coverage and forecasts for a short history, and not the most accurate method at every date. It has short sentences of its own, and it claims nothing that the paper does not support. `check_numbers.py` builds the rows of its table and its sentences with a result from `results/`, so change both together (with `--pages`, it checks that the page is still one). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`). The `README` shows the page as an image and tells the same story: render with `make one-pager`, which updates the image, and correct the text of the `README`, as no check compares the two.
+- `docs/one_pager/v1/` and `docs/one_pager/v2/` each hold a one-page pitch of their paper: the amortized model is the best balance of accuracy, interpretability, coverage and forecasts for a short history, and not the most accurate method at every date. It has short sentences of its own, and it claims nothing that the paper does not support. `check_numbers.py` builds the rows of its table and its sentences with a result from `results/`, so change both together (with `--pages`, it checks that the page is still one). Its second figure is the bottom row of the paper's figure of the counterfactuals: when that figure changes, set the crop again (`\onlylifts`). The `README` shows the page of version $2$ as an image (`docs/images/one-pager-v2.png`) and tells the same story: render with `make one-pager`, which updates the image, and correct the text of the `README`, as no check compares the two.
 
 ## Commands
 
@@ -180,6 +184,8 @@ make prek                 # ruff, ty and the file checks
 make tests                # pytest in parallel
 make study ORIGIN=62      # every stage of scripts/run.py for one origin (34, 48, 62 or 76)
 make study ORIGIN=76 FORCE=1   # run again an origin whose results have been seen
+make run ORIGIN=62        # every stage of one origin of the top 5,000 series, on a GPU in Modal
+make run PANEL=smoke ORIGIN=62 # a rehearsal of the container in minutes, whose tables mean nothing
 make notebook             # execute the notebook from results/
 make one-pager            # render the one-pager and its image in the README
 ```

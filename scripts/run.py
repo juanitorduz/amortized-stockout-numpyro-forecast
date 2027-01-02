@@ -1,14 +1,16 @@
 """Run one stage of the cold-start study for one forecast origin.
 
 ```bash
-uv run python scripts/run.py <stage> --origin 62
+uv run python scripts/run.py <stage> --origin 62 [--panel top_5k]
 ```
 
 The stages, in order: ``panel``, ``warm``, ``recovery``, ``train``, ``checks``,
 ``amortized``, ``refit``, ``timing``, ``nixtla``, ``lightgbm``, ``chronos``,
 ``counterfactual``, ``counterfactual_chronos``, ``score``.
 Large artifacts go to ``outputs/origin_<n>/`` (not committed); the tables the
-notebook loads go to ``results/origin_<n>/``.
+notebook loads go to ``results/origin_<n>/``. Another panel than the default
+``top_1k`` has its own folder in both (`PANELS`): ``results/v2/origin_<n>/``
+for ``top_5k``.
 
 The study has four origins (`CONFIGS`). Design choices are made at the
 development origin (day 62). ``lightgbm`` and ``chronos`` must run in separate
@@ -29,14 +31,14 @@ os.environ.setdefault("KERAS_BACKEND", "jax")
 import argparse
 import json
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial, reduce
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
 from time import perf_counter
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import bayesflow as bf
 import jax.numpy as jnp
@@ -44,7 +46,7 @@ import keras
 import numpy as np
 import polars as pl
 from jax import random
-from jaxtyping import Float, PRNGKeyArray
+from jaxtyping import Bool, Float, PRNGKeyArray
 from joblib import Parallel, delayed
 from numpyro_forecast import eval_crps, forecast
 from paths import ROOT
@@ -57,6 +59,7 @@ from src.amortizer import (
     sample_posterior,
     simulate_training_set,
     simulate_windows,
+    summary_distances,
     train_workflow,
 )
 from src.benchmarks import (
@@ -90,7 +93,7 @@ from src.model import (
 )
 from src.names import COVARIATES, QUANTILE_COLUMNS, TARGETS, ChronosLocation
 from src.schemas import ForecastSchema
-from src.types import Dynamics, MultivariateNormalPrior, PanelArrays, Posterior
+from src.types import Dynamics, Information, MultivariateNormalPrior, PanelArrays, Posterior
 
 INFORMATION = ("planned", "realized")
 """The two information sets about the availability of the forecast days."""
@@ -113,8 +116,43 @@ FULL_AVAILABILITY = "full availability"
 RECORDED_AVAILABILITY = "recorded availability"
 """The scenario of the network forecast that reads the availability recorded on the forecast days."""
 
-JAX_WORKERS = 3
-"""Parallel JAX processes: one JAX program uses about four of the fourteen cores."""
+JAX_WORKERS = int(os.environ.get("JAX_WORKERS", "3"))
+"""Parallel JAX processes: one JAX program uses about four of the fourteen cores of the laptop.
+
+The Modal container sets its own number in the environment (``scripts/names.py``).
+"""
+
+LIGHTGBM_WORKERS = int(os.environ.get("LIGHTGBM_WORKERS", "1"))
+"""LightGBM fits of the ``lightgbm`` stage that run at once, each with its four threads.
+
+The fits are independent, so their number changes no forecast. The Modal
+container sets its own number in the environment (``scripts/names.py``).
+"""
+
+SIMULATED_COLD_SETS = 10
+"""Sets of simulated contexts, each of the size of the cold set, that the real contexts are read against."""
+
+OOD_LEVEL = 0.05
+"""Share of the training simulations beyond the distance that flags a series.
+
+The level of the out-of-distribution test of
+[Li et al. (2024)](https://arxiv.org/abs/2409.04332).
+"""
+
+RANK_BINS = 20
+"""Bins of the rank of a true value among the posterior draws (simulation-based calibration)."""
+
+RECOVERY_EXAMPLES = 200
+"""Simulated series per job whose true values and posterior medians are stored."""
+
+SCORED_TOLERANCE = 1e-3
+"""Relative and absolute difference that `check_scored` allows between two forecasts of one run."""
+
+TRAINING_PRIOR = "training prior"
+"""Label of the simulated series drawn from the prior the network was trained on."""
+
+WIDE_PRIOR = "prior twice as wide"
+"""Label of the simulated series drawn from a prior with twice the standard deviations."""
 
 STAGE_FORECASTS = {
     "amortized": "amortized",
@@ -125,6 +163,49 @@ STAGE_FORECASTS = {
 }
 """The forecast file, without its suffix, that each forecasting stage writes."""
 
+Panel = Literal["top_1k", "top_5k", "full", "smoke"]
+
+PANELS: dict[Panel, dict[str, int]] = {
+    "top_1k": {},
+    "top_5k": {"n_series": 5_000, "n_cold": 1_000},
+    "full": {"n_series": 50_000, "n_cold": 10_000},
+    "smoke": {
+        "n_series": 200,
+        "n_cold": 40,
+        "check_simulations": 80,
+        "network_seeds": 2,
+        "svi_seeds": 1,
+        "warm_steps": 2_000,
+        "refit_steps": 1_000,
+        "posterior_draws": 50,
+        "forecast_draws": 100,
+        "simulations_per_k": 256,
+        "validation_per_k": 64,
+        "epochs": 2,
+        "bootstrap_resamples": 500,
+    },
+}
+"""The settings of `Config` that each panel overrides.
+
+``top_1k`` is version 1 of the study and takes the defaults. ``top_5k`` is
+version 2. ``full`` is every series that sold before the origin, and it has not
+been run. One in five series is cold in every panel, so a larger panel keeps
+the cold series of a smaller one (`src.data.assign_split_by_stratum`).
+``smoke`` rehearses every stage in minutes, for the Modal container: its
+tables mean nothing.
+"""
+
+PANEL_FOLDERS: dict[Panel, str] = {
+    "top_1k": "",
+    "top_5k": "v2",
+    "full": "full",
+    "smoke": "smoke",
+}
+"""The folder of each panel under ``outputs/`` and ``results/``.
+
+``top_1k`` has none: its tables stay where version 1 committed them.
+"""
+
 
 @dataclass(frozen=True)
 class Config:
@@ -133,6 +214,7 @@ class Config:
     origin: int
     dynamics: tuple[Dynamics, ...]
     development: bool = False
+    panel: Panel = "top_1k"
     network_seeds: int = 5
     svi_seeds: int = 3
     split_seed: int = 20_261_110
@@ -155,14 +237,19 @@ class Config:
     bootstrap_resamples: int = 10_000
 
     @property
+    def folder(self) -> Path:
+        """The folder of this origin under ``outputs/`` and ``results/`` (`PANEL_FOLDERS`)."""
+        return Path(PANEL_FOLDERS[self.panel]) / f"origin_{self.origin}"
+
+    @property
     def outputs(self) -> Path:
         """Directory of the large artifacts of this origin."""
-        return Path("outputs") / f"origin_{self.origin}"
+        return Path("outputs") / self.folder
 
     @property
     def results(self) -> Path:
         """Directory of the tables the notebook loads."""
-        return Path("results") / f"origin_{self.origin}"
+        return Path("results") / self.folder
 
 
 TREATMENTS: tuple[Dynamics, ...] = ("fitted", "base")
@@ -181,6 +268,25 @@ its stages may be run again without ``--force``. The first treatment of
 ``dynamics`` is the reported one, and the only one of the other origins. The
 notebook tells how the base treatment was chosen (*The history of this study*).
 """
+
+
+def config_for(origin: int, panel: Panel) -> Config:
+    """Return the configuration of an origin with the settings of a panel.
+
+    Parameters
+    ----------
+    origin
+        The forecast origin, a key of `CONFIGS`.
+    panel
+        The panel, a key of `PANELS`.
+
+    Returns
+    -------
+    Config
+        The configuration of the origin in `CONFIGS`, with the panel and the
+        settings it overrides.
+    """
+    return replace(CONFIGS[origin], panel=panel, **PANELS[panel])
 
 
 class Study(NamedTuple):
@@ -264,7 +370,9 @@ def current_commit(root: Path = ROOT) -> str:
     The code is the package, the scripts and the locked dependencies. A commit
     that changes only tests, the notebook or the documentation leaves it as is.
     The commit is read from the history, so a shallow clone, whose first commit
-    holds every file, gives another one than a full clone.
+    holds every file, gives another one than a full clone. A Modal container has
+    the code and no repository: there the launcher passes the commit it read on
+    the local machine in ``STUDY_COMMIT``, which is returned as it is.
 
     Parameters
     ----------
@@ -278,6 +386,8 @@ def current_commit(root: Path = ROOT) -> str:
         tracked, ``-dirty-`` and a hash of the changes follow, so that two
         states of uncommitted code get two names.
     """
+    if commit := os.environ.get("STUDY_COMMIT"):
+        return commit
     code = ("src", "scripts", "pyproject.toml", "uv.lock")
     commit = run_git("log", "-1", "--format=%H", "--", *code, root=root)
     changed = run_git("status", "--porcelain", "--untracked-files=all", "--", *code, root=root)
@@ -496,6 +606,11 @@ def stage_panel(cfg: Config) -> None:
             "cold_products": cold_products.height,
             "share_of_cold_series_in_top_five_products": cold_top_five
             / cold["unique_id"].n_unique(),
+            "cold_series_of_a_product_without_a_warm_series": cold.filter(
+                ~pl.col("product_id").is_in(
+                    panel.filter(pl.col("split") == "warm")["product_id"].unique().implode()
+                )
+            )["unique_id"].n_unique(),
             "first_day": str(panel["ds"].min()),
             "origin": str(study.origin),
             "last_day": str(panel["ds"].max()),
@@ -816,13 +931,66 @@ def summarize_predictive(scores: pl.DataFrame, origin: date, **columns: str | in
     )
 
 
+def count_covered_by_flag(
+    flagged: Bool[np.ndarray, " series"],
+    theta: Float[np.ndarray, " series draws dim"],
+    truth: Float[np.ndarray, " series dim"],
+) -> pl.DataFrame:
+    """Count the simulated series whose interval holds the true demand level, by flag.
+
+    Parameters
+    ----------
+    flagged
+        Whether the out-of-distribution test flags each series.
+    theta
+        Posterior draws of `TARGETS` for each series.
+    truth
+        The vector each series was simulated from.
+
+    Returns
+    -------
+    polars.DataFrame
+        One row per value of ``flagged``: the number of series, and of those
+        whose central 90% interval of the demand level holds the true one.
+    """
+    low, high = np.quantile(demand_level(theta), [0.05, 0.95], axis=1)
+    level = demand_level(truth)
+    return (
+        pl.DataFrame({"flagged": flagged, "covered": (level >= low) & (level <= high)})
+        .group_by("flagged")
+        .agg(pl.len().alias("series"), pl.col("covered").sum())
+        .sort("flagged")
+    )
+
+
+def flag_threshold(estimator: bf.BasicEstimator, reference: dict[str, np.ndarray]) -> float:
+    """Return the distance beyond which a series is flagged as out of distribution.
+
+    It is the ``1 - OOD_LEVEL`` quantile of the distances of the reference
+    windows to their own set (`src.amortizer.summary_distances`).
+    """
+    return float(np.quantile(summary_distances(estimator, reference, reference), 1 - OOD_LEVEL))
+
+
 def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame]:
     """Check the network of seed 0 on simulated series of known truth and on the real contexts.
 
-    The amortized posterior and the SVI refit are compared on series simulated
-    from the prior. The same simulated contexts, in sets of the size of the
-    cold set, give the distances in summary space that the simulator produces
-    by itself; the distance of the real contexts is read against them.
+    The amortized posterior and the SVI refit are compared on
+    ``check_simulations`` series simulated from the prior: the forecasts, the
+    calibration, the ranks of the true values among the draws and the recovery
+    of the true values by the posterior medians. Simulated contexts, in
+    `SIMULATED_COLD_SETS` sets of the size of the cold set, give the distances
+    in summary space that the simulator produces by itself; the distance of the
+    real contexts is read against them.
+
+    The out-of-distribution test of the network is checked on two simulated
+    sets of known truth: series from the prior, which it should flag at the
+    rate `OOD_LEVEL`, and series from a prior twice as wide, which it should
+    flag more often. Both sets are also refitted, and the intervals of the
+    demand level of both methods are counted by flag. On the second set the
+    prior of either method is not the one the series come from, so a lower
+    coverage there is no fault of a method: the two methods are read against
+    each other.
 
     Parameters
     ----------
@@ -836,45 +1004,53 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     Returns
     -------
     dict
-        The result tables ``simulated_predictive``, ``simulated_calibration``
-        and ``summary_space``, by name.
+        The result tables ``simulated_predictive``, ``simulated_calibration``,
+        ``simulated_ranks``, ``simulated_recovery``, ``simulated_flags``,
+        ``simulated_distances`` and ``summary_space``, by name.
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     prior = population_prior(posterior, posterior["log_scale"], k=k, dynamics=dynamics)
     keys = random.split(job_key(cfg, "checks", TREATMENTS.index(dynamics), k), 6)
-    series = np.asarray(
-        random.choice(keys[0], study.warm.inputs.shape[-1], (cfg.check_simulations,))
-    )
+    checked = cfg.check_simulations
+    num_contexts = max(checked, SIMULATED_COLD_SETS * cfg.n_cold)
+    series = np.asarray(random.choice(keys[0], study.warm.inputs.shape[-1], (num_contexts,)))
     context_inputs = study.warm.inputs[:, cfg.origin - k :][:, :, series]
     inputs = np.concatenate([context_inputs, study.warm_ahead.inputs[:, :, series]], axis=1)
     windows = simulate_windows(keys[1], inputs, prior=prior, k=k)
-    ids = [f"simulated_{i}" for i in range(cfg.check_simulations)]
+    ids = [f"simulated_{i}" for i in range(checked)]
     days = study.warm_ahead.ds
-    actuals = simulated_actuals(windows.future, ids, days)
+    actuals = simulated_actuals(windows.future[:, :checked], ids, days)
 
     context, observed = network_inputs(windows.sales, context_inputs, k_max=cfg.k_max)
     estimator = load_estimator(cfg, dynamics, 0)
     theta = sample_posterior(
         estimator,
-        context,
-        observed,
+        context[:checked],
+        observed[:checked],
         num_draws=cfg.posterior_draws,
         seed=integer_seed(keys[5]),
     )
-    amortized = forecast_from_draws(keys[2], theta, inputs[:, k:])
+    amortized = forecast_from_draws(keys[2], theta, inputs[:, k:, :checked])
 
     model = partial(panel_model, prior=prior)
+    sales = windows.sales[:, :checked]
     fit = fit_panel(
         keys[3],
         model,
-        context_inputs,
-        windows.sales,
+        context_inputs[:, :, :checked],
+        sales,
         num_steps=cfg.refit_steps,
         num_draws=cfg.posterior_draws,
     )
     refit = np.asarray(
-        forecast(keys[4], model, fit.posterior, jnp.asarray(windows.sales), jnp.asarray(inputs))
+        forecast(
+            keys[4],
+            model,
+            fit.posterior,
+            jnp.asarray(sales),
+            jnp.asarray(inputs[:, :, :checked]),
+        )
     )
     theta_refit = move_state_to_window_end(
         fit.posterior["u"], fit.posterior["level"], fit.posterior["slope"]
@@ -891,30 +1067,67 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     )
 
     names = [*TARGETS, "demand_level"]
-    true = np.concatenate([windows.theta, demand_level(windows.theta)[:, None]], axis=-1)
+    truth = windows.theta[:checked]
+    true = np.concatenate([truth, demand_level(truth)[:, None]], axis=-1)
     estimates = {
         "amortized": np.concatenate([theta, demand_level(theta)[..., None]], axis=-1),
         REFIT: np.concatenate(
             [theta_refit, demand_level(theta_refit)[..., None]], axis=-1
         ).swapaxes(0, 1),
     }
-    rows = []
+    run = {"dynamics": dynamics, "k": k}
+    examples = min(checked, RECOVERY_EXAMPLES)
+    rows, ranks, recovery = [], [], []
     for method, draws in estimates.items():
         error = bf.diagnostics.metrics.calibration_error(draws, true, variable_names=names)
         contraction = bf.diagnostics.metrics.posterior_contraction(
             draws, true, variable_names=names
         )
         low, high = np.quantile(draws, [0.05, 0.95], axis=1)
+        median = np.median(draws, axis=1)
         rows.append(
             pl.DataFrame(
-                {
-                    "dynamics": dynamics,
-                    "k": k,
+                run
+                | {
                     "method": method,
                     "variable": names,
                     "calibration_error": np.asarray(error["values"], dtype=np.float64),
                     "contraction": np.asarray(contraction["values"], dtype=np.float64),
                     "coverage_90": ((true >= low) & (true <= high)).mean(axis=0),
+                    "recovery_correlation": [
+                        float(np.corrcoef(true[:, i], median[:, i])[0, 1])
+                        for i in range(len(names))
+                    ],
+                }
+            )
+        )
+        # One draw is left out: with an even number of possible ranks the bins hold as many each.
+        rank = bf.utils.ecdf.fractional_ranks(draws[:, : cfg.posterior_draws - 1], true)
+        ranks.append(
+            pl.DataFrame(
+                run
+                | {
+                    "method": method,
+                    "variable": np.repeat(names, RANK_BINS),
+                    "bin": np.tile(np.arange(RANK_BINS), len(names)),
+                    "simulations": np.concatenate(
+                        [
+                            np.histogram(rank[:, i], bins=RANK_BINS, range=(0.0, 1.0))[0]
+                            for i in range(len(names))
+                        ]
+                    ),
+                }
+            )
+        )
+        recovery.append(
+            pl.DataFrame(
+                run
+                | {
+                    "method": method,
+                    "variable": np.tile(names, examples),
+                    "simulation": np.repeat(np.arange(examples), len(names)),
+                    "true": true[:examples].reshape(-1).astype(np.float32),
+                    "median": median[:examples].reshape(-1).astype(np.float32),
                 }
             )
         )
@@ -922,6 +1135,58 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     with np.load(cfg.outputs / f"simulations_{dynamics}.npz") as stored:
         same_k = stored["val_k"] == k
         reference = {name: stored[f"val_{name}"][same_k] for name in ("context", "observed")}
+        trained = stored["train_k"] == k
+        training = {name: stored[f"train_{name}"][trained] for name in ("context", "observed")}
+    threshold = flag_threshold(estimator, training)
+    wide = MultivariateNormalPrior(loc=prior.loc, scale_tril=2 * prior.scale_tril)
+    shifted = simulate_windows(random.fold_in(keys[1], 1), inputs[:, :, :checked], prior=wide, k=k)
+    shifted_context, shifted_observed = network_inputs(
+        shifted.sales, context_inputs[:, :, :checked], k_max=cfg.k_max
+    )
+    shifted_theta = sample_posterior(
+        estimator,
+        shifted_context,
+        shifted_observed,
+        num_draws=cfg.posterior_draws,
+        seed=integer_seed(random.fold_in(keys[5], 1)),
+    )
+    shifted_fit = fit_panel(
+        random.fold_in(keys[3], 1),
+        model,
+        context_inputs[:, :, :checked],
+        shifted.sales,
+        num_steps=cfg.refit_steps,
+        num_draws=cfg.posterior_draws,
+    )
+    shifted_refit = move_state_to_window_end(
+        shifted_fit.posterior["u"], shifted_fit.posterior["level"], shifted_fit.posterior["slope"]
+    )
+    simulated_sets = {
+        TRAINING_PRIOR: (context[:checked], observed[:checked], truth, theta, theta_refit),
+        WIDE_PRIOR: (
+            shifted_context,
+            shifted_observed,
+            shifted.theta,
+            shifted_theta,
+            shifted_refit,
+        ),
+    }
+    flags, simulated_distances = [], []
+    for simulations, (contexts, masks, vectors, *posteriors) in simulated_sets.items():
+        distance = summary_distances(estimator, {"context": contexts, "observed": masks}, training)
+        labels = run | {"simulations": simulations}
+        simulated_distances.append(pl.DataFrame(labels | {"distance": distance}))
+        for method, draws in zip(("amortized", REFIT), posteriors, strict=True):
+            series_first = draws if method == "amortized" else draws.swapaxes(0, 1)
+            flags.append(
+                count_covered_by_flag(distance > threshold, series_first, vectors).with_columns(
+                    [
+                        pl.lit(value).alias(name)
+                        for name, value in (labels | {"method": method}).items()
+                    ]
+                )
+            )
+
     real = panel_to_arrays(cold_windows(study, cfg, k)[0])
     real_context, real_observed = network_inputs(real.sales, real.inputs, k_max=cfg.k_max)
     sets = [{"context": real_context, "observed": real_observed}]
@@ -930,7 +1195,7 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
             "context": context[start : start + cfg.n_cold],
             "observed": observed[start : start + cfg.n_cold],
         }
-        for start in range(0, cfg.check_simulations - cfg.n_cold + 1, cfg.n_cold)
+        for start in range(0, num_contexts - cfg.n_cold + 1, cfg.n_cold)
     ]
     distances = [
         float(
@@ -956,6 +1221,10 @@ def check_job(cfg: Config, dynamics: Dynamics, k: int) -> dict[str, pl.DataFrame
     return {
         "simulated_predictive": predictive,
         "simulated_calibration": pl.concat(rows),
+        "simulated_ranks": pl.concat(ranks),
+        "simulated_recovery": pl.concat(recovery),
+        "simulated_flags": pl.concat(flags),
+        "simulated_distances": pl.concat(simulated_distances),
         "summary_space": summary_space,
     }
 
@@ -978,11 +1247,16 @@ def stage_amortized(cfg: Config) -> None:
     from the pooled posterior vectors of the warm series themselves, with the
     dynamics coordinates treated as in the population prior. Both information
     sets share their random numbers.
+
+    The distance of every cold series to the training simulations of its
+    context length, in the summary space of each network, goes to
+    ``summary_distances.parquet`` with the distance that flags a series
+    (`flag_threshold`).
     """
     study = load_study(cfg)
     posterior = load_warm_fit(cfg)
     log_scale = posterior["log_scale"]
-    frames = []
+    frames, distances = [], []
     for dynamics in cfg.dynamics:
         keys = random.split(job_key(cfg, "amortized", TREATMENTS.index(dynamics)), 4)
         prior = population_prior(posterior, log_scale, k=0, dynamics=dynamics)
@@ -993,7 +1267,7 @@ def stage_amortized(cfg: Config) -> None:
             k=0,
             dynamics=dynamics,
             num_draws=cfg.forecast_draws,
-            num_series=cfg.n_cold,
+            num_series=study.panel.filter(pl.col("split") == "cold")["unique_id"].n_unique(),
         )
         _, ahead = cold_windows(study, cfg, 0)
         for information in INFORMATION:
@@ -1023,12 +1297,30 @@ def stage_amortized(cfg: Config) -> None:
                 )
             )
 
+        with np.load(cfg.outputs / f"simulations_{dynamics}.npz") as stored:
+            training = {name: stored[f"train_{name}"] for name in ("context", "observed", "k")}
         for seed in range(cfg.network_seeds):
             estimator = load_estimator(cfg, dynamics, seed)
             for k in cfg.contexts:
                 context, ahead = cold_windows(study, cfg, k)
                 arrays = panel_to_arrays(context)
                 network, observed = network_inputs(arrays.sales, arrays.inputs, k_max=cfg.k_max)
+                same_k = training["k"] == k
+                reference = {name: training[name][same_k] for name in ("context", "observed")}
+                distances.append(
+                    pl.DataFrame(
+                        {
+                            "dynamics": dynamics,
+                            "seed": seed,
+                            "k": k,
+                            "unique_id": arrays.unique_id,
+                            "distance": summary_distances(
+                                estimator, {"context": network, "observed": observed}, reference
+                            ),
+                            "threshold": flag_threshold(estimator, reference),
+                        }
+                    )
+                )
                 key_network, key = network_keys(cfg, dynamics, seed, k)
                 theta = sample_posterior(
                     estimator,
@@ -1050,6 +1342,7 @@ def stage_amortized(cfg: Config) -> None:
                         )
                     )
     write_forecasts(cfg, "amortized", frames)
+    pl.concat(distances).write_parquet(cfg.results / "summary_distances.parquet")
 
 
 def refit_seconds(
@@ -1285,6 +1578,41 @@ def stage_nixtla(cfg: Config) -> None:
     write_forecasts(cfg, "nixtla", frames)
 
 
+def lightgbm_job(
+    warm: pl.DataFrame,
+    warm_ahead: pl.DataFrame,
+    context: pl.DataFrame,
+    ahead: pl.DataFrame,
+    k: int,
+    information: Information,
+) -> tuple[pl.DataFrame, float | None]:
+    """Fit LightGBM for one context length and information set and forecast the cold series.
+
+    Parameters
+    ----------
+    warm, warm_ahead
+        The warm series before the origin and the inputs of their forecast days.
+    context, ahead
+        The context windows of the cold series and the inputs of their forecast days.
+    k
+        Number of context days.
+    information
+        The information set of ``warm_ahead`` and ``ahead``.
+
+    Returns
+    -------
+    forecasts : polars.DataFrame
+        The quantile forecasts of the cold series.
+    crossed : float or None
+        The share of forecast rows whose quantiles cross before they are
+        sorted. ``None`` when there is no model (``k = 0``).
+    """
+    model = fit_lightgbm(warm, warm_ahead, k=k, information=information)
+    forecasts = lightgbm_quantiles(model, context, ahead)
+    crossed = None if model is None else lightgbm_crossed_share(model, context, ahead)
+    return forecasts, crossed
+
+
 def stage_lightgbm(cfg: Config) -> None:
     """Forecast with the pooled LightGBM models. Run in its own process.
 
@@ -1296,23 +1624,32 @@ def stage_lightgbm(cfg: Config) -> None:
     the fit trains on: the days per warm series that keep a training row
     (mlforecast drops the first ``min(k, 7)`` days, which lack a lag), and
     how many of them have the full window of the rolling mean of
-    ``min(k, 28)`` days that every served row has.
+    ``min(k, 28)`` days that every served row has. The fits are independent and
+    run in `LIGHTGBM_WORKERS` processes.
     """
     study = load_study(cfg)
     warm, warm_ahead = warm_history(study), warm_inputs_ahead(study, cfg)
+    jobs = list(product(cfg.contexts, INFORMATION))
+    windows = {k: cold_windows(study, cfg, k) for k in cfg.contexts}
+    results = Parallel(n_jobs=LIGHTGBM_WORKERS)(
+        delayed(lightgbm_job)(
+            warm,
+            warm_ahead[information],
+            windows[k][0],
+            windows[k][1][information],
+            k,
+            information,
+        )
+        for k, information in jobs
+    )
     frames = []
     crossed: dict[str, dict[str, float]] = {information: {} for information in INFORMATION}
-    for k, information in product(cfg.contexts, INFORMATION):
-        context, ahead = cold_windows(study, cfg, k)
-        model = fit_lightgbm(warm, warm_ahead[information], k=k, information=information)
-        forecasts = lightgbm_quantiles(model, context, ahead[information])
+    for (k, information), (forecasts, share) in zip(jobs, results, strict=True):
         frames.append(
             label_forecast(forecasts, information=information, dynamics="none", k=k, seed=0)
         )
-        if model is not None:
-            crossed[information][str(k)] = lightgbm_crossed_share(
-                model, context, ahead[information]
-            )
+        if share is not None:
+            crossed[information][str(k)] = share
     write_forecasts(cfg, "lightgbm", frames)
     write_json(
         cfg.results / "lightgbm.json",
@@ -1392,6 +1729,11 @@ def check_scored(
 ) -> None:
     """Check that a forecast is the one the study stored and scored for the same run.
 
+    The quantiles may differ by `SCORED_TOLERANCE`. On a GPU the same forecast,
+    computed in two processes, differs in its last digits: the rehearsal on
+    Modal saw a relative difference of 2e-5 in one cell of 10,640. Another
+    seed, context or model moves a quantile by a percent or more.
+
     Parameters
     ----------
     cfg
@@ -1406,7 +1748,8 @@ def check_scored(
     Raises
     ------
     RuntimeError
-        If the stored run has other series, days or quantiles.
+        If the stored run has other series or days, or quantiles that differ by
+        more than `SCORED_TOLERANCE`.
     """
     method = forecast["method"][0]
     stored = (
@@ -1423,7 +1766,10 @@ def check_scored(
     forecast = forecast.sort("unique_id", "ds")
     keys = ["unique_id", "ds"]
     if not forecast.select(keys).equals(stored.select(keys)) or not np.allclose(
-        forecast.select(QUANTILE_COLUMNS).to_numpy(), stored.select(QUANTILE_COLUMNS).to_numpy()
+        forecast.select(QUANTILE_COLUMNS).to_numpy(),
+        stored.select(QUANTILE_COLUMNS).to_numpy(),
+        rtol=SCORED_TOLERANCE,
+        atol=SCORED_TOLERANCE,
     ):
         msg = f"the {information} forecast of {method} at k = {k} is not the one the study scored"
         raise RuntimeError(msg)
@@ -1605,7 +1951,9 @@ def stage_score(cfg: Config) -> None:
     )
 
     by_series = [*RUN, "unique_id", "product_id"]
-    series = cells.group_by(by_series, maintain_order=True).agg(pl.col("crps").mean())
+    series = cells.group_by(by_series, maintain_order=True).agg(
+        pl.col("crps").mean(), pl.col("covered").mean().alias("coverage")
+    )
     series.write_parquet(cfg.results / "scores_series.parquet")
     by_tercile = [*RUN, "tercile", "stratum", "pit", "pit_ties"]
     cells.group_by(by_tercile).agg(
@@ -1706,9 +2054,9 @@ def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
     """Run one stage, record where it came from and add the run to the log of the origin.
 
     The record (commit, configuration, seconds) goes to ``outputs/``, where
-    ``score`` checks it. The log line goes to ``results/origin_<n>/runs.jsonl``,
-    which is committed: it tells how often each stage of an origin ran, when,
-    and at which commit.
+    ``score`` checks it. The log line goes to ``runs.jsonl`` in the results
+    folder of the origin, which is committed: it tells how often each stage of
+    an origin ran, when, and at which commit.
 
     Parameters
     ----------
@@ -1718,19 +2066,22 @@ def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
         Name of the stage.
     force
         Run a stage that the log of the origin already holds. The development
-        origin does not need it.
+        origin does not need it, except for the ``top_1k`` panel, whose
+        tables are those of version 1.
 
     Raises
     ------
     RuntimeError
         If the stage is already in the log of an origin that is not the
-        development origin, and ``force`` is not set: the stage is not run. Or
-        if the code changed while the stage ran: the run is not recorded.
+        development origin, or of the ``top_1k`` panel, and ``force`` is not
+        set: the stage is not run. Or if the code changed while the stage
+        ran: the run is not recorded.
     """
-    if not cfg.development and not force and any(run["stage"] == stage for run in run_log(cfg)):
+    runs_once = not cfg.development or cfg.panel == "top_1k"
+    if runs_once and not force and any(run["stage"] == stage for run in run_log(cfg)):
         msg = (
             f"the stage {stage} of origin {cfg.origin} is already in "
-            f"{cfg.results / 'runs.jsonl'}: at this origin a stage runs once. "
+            f"{cfg.results / 'runs.jsonl'}: here a stage runs once. "
             "Run it again with --force, which the log will record."
         )
         raise RuntimeError(msg)
@@ -1764,8 +2115,16 @@ def main() -> None:
         action="store_true",
         help="run a stage again at an origin that is not the development origin",
     )
+    parser.add_argument(
+        "--panel",
+        choices=PANELS,
+        default="top_1k",
+        help="the panel, which sets the sizes and the folders (default: %(default)s)",
+    )
     arguments = parser.parse_args()
-    run_stage(CONFIGS[arguments.origin], arguments.stage, force=arguments.force)
+    run_stage(
+        config_for(arguments.origin, arguments.panel), arguments.stage, force=arguments.force
+    )
 
 
 if __name__ == "__main__":

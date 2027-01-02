@@ -16,6 +16,7 @@ from src.amortizer import (
     sample_posterior,
     simulate_training_set,
     simulate_windows,
+    summary_distances,
     train_workflow,
 )
 from src.model import base_prior
@@ -172,6 +173,24 @@ def test_padded_rows_do_not_change_the_posterior_draws(
     assert reference.shape == (16, 5, len(TARGETS))
     np.testing.assert_array_equal(masked, reference)
     assert np.abs(unmasked - reference).max() > 1e-3
+
+
+def test_summary_distances_are_mahalanobis_distances_to_the_reference_set(
+    estimator: bf.BasicEstimator, simulated: dict[str, np.ndarray]
+) -> None:
+    """The squared distances of a set to itself sum to its size minus one, per summary dimension.
+
+    Windows whose sales are a hundred times larger are mostly farther than every window of the set.
+    """
+    full = simulated["k"] == K_MAX
+    reference = {name: simulated[name][full] for name in ("context", "observed")}
+    own = summary_distances(estimator, reference, reference)
+    assert own.shape == (full.sum(),)
+    assert np.sum(own**2) == pytest.approx((full.sum() - 1) * 8, rel=1e-3)
+
+    shifted = reference | {"context": reference["context"].copy()}
+    shifted["context"][..., 0] += np.arcsinh(100.0)
+    assert np.median(summary_distances(estimator, shifted, reference)) > own.max()
 
 
 def test_forecast_from_draws_keeps_the_series_and_draw_axes() -> None:

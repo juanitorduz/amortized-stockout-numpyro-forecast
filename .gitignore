@@ -226,3 +226,6 @@ outputs/
 
 # Job state of the software factory, local to the machine.
 /factory/jobs/
+
+# The rehearsal of the Modal container writes tables that mean nothing.
+results/smoke/

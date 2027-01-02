@@ -23,6 +23,8 @@ The pieces:
 - `build_workflow()` assembles a ``bayesflow.BasicWorkflow``: a recurrent
   summary network that skips the padded rows through BayesFlow's
   ``summary_mask``, and a coupling flow.
+- `summary_distances()` measures how far a window is from the simulations the
+  network was trained on, in the space of its learned summaries.
 """
 
 from collections.abc import Mapping
@@ -35,6 +37,7 @@ import keras
 import numpy as np
 from jax import random
 from jaxtyping import Array, Bool, Float, PRNGKeyArray, Shaped
+from scipy.spatial.distance import cdist
 
 from src.model import move_state_to_window_end, simulate_panel
 from src.names import EFFECT_COORDINATES, TARGETS, Coordinate, Site, TrainingSet
@@ -374,6 +377,43 @@ def sample_posterior(
             TrainingSet.THETA
         ]
     )
+
+
+def summary_distances(
+    estimator: bf.BasicEstimator,
+    windows: Mapping[str, Shaped[np.ndarray, " series ..."]],
+    reference: Mapping[str, Shaped[np.ndarray, " simulations ..."]],
+) -> Float[np.ndarray, " series"]:
+    """Measure how far each window is from a reference set in the learned summary space.
+
+    This is the Mahalanobis distance of the out-of-distribution test of
+    [Li et al. (2024)](https://arxiv.org/abs/2409.04332): the summaries of the
+    reference windows give the mean and the covariance. BayesFlow's
+    ``mahalanobis_distance`` returns the mean over a set of windows, and the
+    test needs the distance of each one.
+
+    Parameters
+    ----------
+    estimator
+        A trained estimator.
+    windows
+        The network inputs of `network_inputs()` under the keys ``"context"``
+        and ``"observed"``.
+    reference
+        Simulated windows under the same keys, for example the training
+        simulations of one context length.
+
+    Returns
+    -------
+    numpy.ndarray
+        The distance of each window to the mean of the reference summaries.
+    """
+    keys = (TrainingSet.CONTEXT, TrainingSet.OBSERVED)
+    summaries = np.asarray(estimator.summarize({key: windows[key] for key in keys}))
+    cloud = np.asarray(estimator.summarize({key: reference[key] for key in keys}))
+    inverse = np.linalg.pinv(np.cov(cloud, rowvar=False), hermitian=True)
+    center = cloud.mean(axis=0, keepdims=True)
+    return cdist(summaries, center, "mahalanobis", VI=inverse)[:, 0]
 
 
 def forecast_from_draws(

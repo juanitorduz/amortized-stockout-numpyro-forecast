@@ -1,0 +1,27 @@
+{
+  "series": 5000,
+  "warm": 4000,
+  "cold": 1000,
+  "stores": 796,
+  "products": 129,
+  "share_of_series_in_top_five_products": 0.4478,
+  "cold_products": 83,
+  "share_of_cold_series_in_top_five_products": 0.446,
+  "cold_series_of_a_product_without_a_warm_series": 9,
+  "first_day": "2024-03-28",
+  "origin": "2024-05-29",
+  "last_day": "2024-06-25",
+  "post_launch_days_before_origin": 32,
+  "share_zero_sales_days": 0.02086774193548387,
+  "share_days_availability_below_half": 0.11899032258064517,
+  "share_of_warm_series_with_a_constant_promotion": 0.365,
+  "share_of_warm_series_with_a_constant_discount": 0.22425,
+  "scale_quantiles": {
+    "min": 1.747,
+    "q25": 2.047,
+    "median": 2.59,
+    "q75": 3.667,
+    "max": 17.224
+  },
+  "planned_availability_without_history": 0.8885432761203974
+}

@@ -1,5 +1,6 @@
 """Tests for the benchmark forecasters and their quantile frames."""
 
+import sys
 from collections.abc import Callable
 from datetime import date, timedelta
 from functools import partial
@@ -26,6 +27,7 @@ from src.benchmarks import (
     lightgbm_quantiles,
     lightgbm_raw_quantiles,
     lightgbm_training_rows,
+    load_chronos,
     population_quantiles,
     sort_and_validate_forecast,
     statsforecast_models,
@@ -37,7 +39,7 @@ from src.data import (
     forecast_window,
     inputs_ahead,
 )
-from src.names import COVARIATES, QUANTILE_COLUMNS, QUANTILES
+from src.names import COVARIATES, QUANTILE_COLUMNS, QUANTILES, ChronosLocation
 from src.schemas import PanelSchema
 from src.types import Information, LightGBMFit
 
@@ -639,6 +641,35 @@ def test_chronos_rejects_warm_series_without_covariates(panel: pl.DataFrame, ori
     train, context, ahead = _windows(panel, origin, 3, 5)
     with pytest.raises(ValueError, match="covariates=True"):
         chronos_quantiles(context, ahead, covariates=False, train=train, pipeline=StubPipeline())
+
+
+def _pretrained(*args: Any, **kwargs: Any) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Stand in for ``Chronos2Pipeline.from_pretrained``: return the arguments it receives."""
+    return args, kwargs
+
+
+@pytest.mark.parametrize(
+    ("cuda", "mps", "device"), [(True, True, "cuda"), (False, True, "mps"), (False, False, "cpu")]
+)
+def test_load_chronos_picks_cuda_then_mps_then_cpu(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool, mps: bool, device: str
+) -> None:
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps)),
+    )
+    chronos = SimpleNamespace(Chronos2Pipeline=SimpleNamespace(from_pretrained=_pretrained))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "chronos", chronos)
+    monkeypatch.delenv("JAX_PLATFORMS", raising=False)
+    assert load_chronos() == (
+        (ChronosLocation.REPO_ID,),
+        {"revision": ChronosLocation.REVISION, "device_map": device},
+    )
+    monkeypatch.setenv("JAX_PLATFORMS", "cuda,cpu")
+    if not cuda:
+        with pytest.raises(RuntimeError, match="torch sees no GPU"):
+            load_chronos()
 
 
 def test_population_forecast_is_the_quantile_of_the_same_weekday() -> None:

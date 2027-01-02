@@ -42,6 +42,9 @@ from src.types import Information, PanelArrays
 PLAN_WINDOW = 7
 """Number of most recent days whose mean availability is the planned availability."""
 
+SPLIT_STRATUM = 1_000
+"""Ranks per stratum of the warm/cold split: the series of the version 1 panel."""
+
 HOURS_PER_DAY = 24
 """Length of the hourly sales and stockout lists of one day."""
 
@@ -151,7 +154,9 @@ def post_launch() -> pl.Expr:
 
 
 def keep_top_series(frame: pl.LazyFrame, train: pl.LazyFrame, n_series: int) -> pl.LazyFrame:
-    """Keep the rows of the series with the largest total sales in ``train``.
+    """Keep the rows of the series with the largest total sales in ``train``, with their rank.
+
+    A series without sales in ``train`` is never kept: its scale would be zero.
 
     Parameters
     ----------
@@ -161,20 +166,24 @@ def keep_top_series(frame: pl.LazyFrame, train: pl.LazyFrame, n_series: int) -> 
         The rows that rank the series. Ties go to the lower store, then to the
         lower product.
     n_series
-        Number of series to keep.
+        Largest number of series to keep. Fewer are kept when fewer sold.
 
     Returns
     -------
     polars.LazyFrame
-        The rows of ``frame`` that belong to the top series.
+        The rows of ``frame`` that belong to the top series, with the column
+        ``rank`` of their series: 0 for the series that sold the most.
     """
     top = (
         train.group_by(Column.STORE_ID, Column.PRODUCT_ID)
         .agg(pl.col(RawColumn.SALE_AMOUNT).sum().alias("total_sales"))
+        .filter(pl.col("total_sales") > 0)
         .sort("total_sales", Column.STORE_ID, Column.PRODUCT_ID, descending=[True, False, False])
         .head(n_series)
+        .select(Column.STORE_ID, Column.PRODUCT_ID)
+        .with_row_index("rank")
     )
-    return frame.join(top, on=[Column.STORE_ID, Column.PRODUCT_ID], how="semi")
+    return frame.join(top, on=[Column.STORE_ID, Column.PRODUCT_ID])
 
 
 def assign_split(panel: pl.DataFrame, n_cold: int, seed: int) -> pl.DataFrame:
@@ -202,6 +211,43 @@ def assign_split(panel: pl.DataFrame, n_cold: int, seed: int) -> pl.DataFrame:
     is_cold = pl.col(Column.UNIQUE_ID).is_in(cold)
     return panel.with_columns(
         pl.when(is_cold).then(pl.lit(Split.COLD)).otherwise(pl.lit(Split.WARM)).alias(Column.SPLIT)
+    )
+
+
+def assign_split_by_stratum(
+    panel: pl.DataFrame, n_cold: int, n_series: int, seed: int
+) -> pl.DataFrame:
+    """Add the column ``split`` with a seeded draw of the cold series in every stratum of ranks.
+
+    A stratum holds `SPLIT_STRATUM` ranks, and each one gets the share
+    ``n_cold / n_series`` of cold series. The first stratum is drawn with
+    ``seed`` itself (`assign_split`), so a panel of one stratum keeps the
+    split it had before there were strata, and a larger panel keeps the cold
+    and the warm series of a smaller one.
+
+    Parameters
+    ----------
+    panel
+        Rows with the columns ``unique_id`` and ``rank``
+        (`keep_top_series`).
+    n_cold
+        Number of cold series of a panel of ``n_series`` series.
+    n_series
+        Number of series the panel is cut to.
+    seed
+        Seed of the draw of the first stratum. Stratum ``j`` takes ``seed + j``.
+
+    Returns
+    -------
+    polars.DataFrame
+        ``panel`` with the column ``split``.
+    """
+    strata = panel.group_by(pl.col("rank") // SPLIT_STRATUM, maintain_order=True)
+    return pl.concat(
+        assign_split(
+            rows, round(rows[Column.UNIQUE_ID].n_unique() * n_cold / n_series), seed + stratum
+        )
+        for (stratum,), rows in strata
     )
 
 
@@ -234,24 +280,26 @@ def require_every_date(panel: pl.DataFrame) -> pl.DataFrame:
 def build_panel(
     raw: pl.LazyFrame, *, n_series: int, t_train: int, n_cold: int, seed: int
 ) -> pl.DataFrame:
-    """Build the validated panel of the top series.
+    """Build the validated panel of the top series that sold before the origin.
 
     Only the first ``t_train`` days decide which series enter the panel and how
     the hours of the availability feature are weighted, so the forecast window
-    decides neither. A seeded permutation of the series labels assigns
-    ``n_cold`` of them to the cold set.
+    decides neither. A seeded draw in every stratum of `SPLIT_STRATUM` ranks
+    assigns the share ``n_cold / n_series`` of the series to the cold set
+    (`assign_split_by_stratum`).
 
     Parameters
     ----------
     raw
         The raw frame of `load_raw_dataset()`.
     n_series
-        Number of series to keep, ranked by total sales over the first
-        ``t_train`` days.
+        Largest number of series to keep, ranked by total sales over the first
+        ``t_train`` days (`keep_top_series`).
     t_train
         Number of days before the forecast origin, counted from the first date.
     n_cold
-        Number of series assigned to the cold set.
+        Number of series assigned to the cold set when the panel holds
+        ``n_series`` series.
     seed
         Seed of the warm/cold assignment.
 
@@ -283,9 +331,10 @@ def build_panel(
             discount_magnitude(),
             pl.col(Input.ACTIVITY_FLAG, Input.HOLIDAY_FLAG).cast(pl.Float64),
             post_launch(),
+            "rank",
         )
         .collect()
-        .pipe(assign_split, n_cold, seed)
+        .pipe(assign_split_by_stratum, n_cold, n_series, seed)
         .pipe(require_every_date)
         .select(list(PanelSchema.to_schema().columns))
         .sort(Column.UNIQUE_ID, Column.DS)
