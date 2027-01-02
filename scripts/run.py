@@ -2083,7 +2083,10 @@ def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
     The record (commit, configuration, seconds) goes to ``outputs/``, where
     ``score`` checks it. The log line goes to ``runs.jsonl`` in the results
     folder of the origin, which is committed: it tells how often each stage of
-    an origin ran, when, and at which commit.
+    an origin ran, when, and at which commit. On Modal the stages of an origin
+    run in several containers, which cannot write one file at once: there the
+    launcher names a file per stage in ``STAGE_LOG``, the line goes to that
+    file, and the launcher writes the log from these files.
 
     Parameters
     ----------
@@ -2128,7 +2131,7 @@ def run_stage(cfg: Config, stage: str, *, force: bool = False) -> None:
         "seconds": round(seconds, 1),
         "forced": force,
     }
-    with (cfg.results / "runs.jsonl").open("a") as log:
+    with Path(os.environ.get("STAGE_LOG") or cfg.results / "runs.jsonl").open("a") as log:
         log.write(json.dumps(line) + "\n")
 
 

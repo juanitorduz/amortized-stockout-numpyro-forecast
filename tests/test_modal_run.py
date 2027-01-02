@@ -76,13 +76,12 @@ class FakeVolume:
 class Recorder:
     """Stands in for `subprocess.run`: records each call and fails the given programs or stages.
 
-    As ``scripts/run.py`` does, a stage that passes adds its line to the run log of the origin.
-    ``then`` is a stage whose line follows, as if its container had written the log since.
+    As ``scripts/run.py`` does, a stage that passes writes its line of the run log to the file
+    that ``STAGE_LOG`` names.
     """
 
-    def __init__(self, *failing: str, then: str | None = None) -> None:
+    def __init__(self, *failing: str) -> None:
         self.failing = failing
-        self.then = then
         self.calls: list[SimpleNamespace] = []
 
     def __call__(
@@ -98,12 +97,7 @@ class Recorder:
         if check and code:
             raise subprocess.CalledProcessError(code, argv)
         if cwd is not None and not code:
-            log = cwd / RESULTS / "runs.jsonl"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("a") as lines:
-                lines.write(_line(argv[2], len(self.calls)) + "\n")
-                if self.then:
-                    lines.write(_line(self.then, len(self.calls) + 1) + "\n")
+            Path(env["STAGE_LOG"]).write_text(_line(argv[2], len(self.calls)) + "\n")
         return subprocess.CompletedProcess(argv, code)
 
     def stages(self) -> list[str]:
@@ -289,6 +283,7 @@ class TestExecute:
         assert stage.env["JAX_PLATFORMS"] == "cuda,cpu"
         assert stage.env["PYTHONPATH"] == "/project"
         assert stage.env["STUDY_COMMIT"] == "abc"
+        assert stage.env["STAGE_LOG"] == str(root / "launches" / RESULTS / "first" / "refit")
         assert (volume.reloads, volume.commits) == (1, 1)
 
     def test_a_stage_without_a_gpu_has_no_preflight_and_runs_jax_on_the_cpu(
@@ -299,20 +294,6 @@ class TestExecute:
         assert recorder.stages() == ["lightgbm"]
         assert len(recorder.calls) == 1
         assert recorder.calls[0].env["JAX_PLATFORMS"] == "cpu"
-
-    def test_the_working_directory_of_a_stage_is_a_project_root_for_pyprojroot(
-        self, launcher: ModuleType, root: Path
-    ) -> None:
-        """Without a marker, ``from paths import ROOT`` fails in every stage process."""
-        _execute(launcher, Recorder(), FakeVolume(), stage="panel")
-        found = subprocess.run(
-            [sys.executable, "-c", "from pyprojroot import here; print(here())"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        assert Path(found) == root.resolve()
 
     def test_a_failed_stage_is_committed_and_runs_again_when_the_container_restarts(
         self, launcher: ModuleType
@@ -347,31 +328,28 @@ class TestExecute:
         _execute(launcher, another, volume, launch_id="second")
         assert another.stages() == ["warm"]
 
-    def test_the_file_of_a_stage_holds_its_own_line_of_the_run_log(
-        self, launcher: ModuleType, root: Path
-    ) -> None:
-        _execute(launcher, Recorder(then="nixtla"), FakeVolume())
-        stored = json.loads((root / "launches" / RESULTS / "first" / "warm").read_text())
-        assert stored["stage"] == "warm"
 
+def test_the_run_log_gets_the_line_of_every_stage_once_in_the_order_of_time(
+    launcher: ModuleType, root: Path
+) -> None:
+    """An earlier launch ran ``panel``. Then ``nixtla`` ended before ``warm``, in two containers."""
+    stages = root / "launches" / RESULTS
+    _write(
+        root,
+        {
+            f"{RESULTS}/runs.jsonl": _log(1),
+            f"launches/{RESULTS}/first/warm": f"{_line('warm', 2)}\n".encode(),
+            f"launches/{RESULTS}/first/nixtla": f"{_line('nixtla', 1)}\n".encode(),
+        },
+    )
+    (stages / "first.started").touch()
 
-class TestMergeRunLog:
-    def test_a_line_that_another_container_overwrote_comes_back_once(
-        self, launcher: ModuleType, root: Path
-    ) -> None:
-        """Two containers ran ``warm`` and ``nixtla`` at once, and the log of the second won."""
-        _write(root, {f"{RESULTS}/runs.jsonl": _log(1)})
-        _execute(launcher, Recorder(), FakeVolume(), stage="warm")
-        warm = (root / RESULTS / "runs.jsonl").read_text().splitlines()[-1]
-        nixtla = _line("nixtla", 1)
-        (root / RESULTS / "runs.jsonl").write_bytes(_log(1) + f"{nixtla}\n".encode())
+    launcher.merge_run_log(root, RESULTS)
+    merged = (root / RESULTS / "runs.jsonl").read_text()
+    assert merged.splitlines() == [_line("panel", 0), _line("nixtla", 1), _line("warm", 2)]
 
-        launcher.merge_run_log(root, RESULTS)
-        merged = (root / RESULTS / "runs.jsonl").read_text()
-        assert merged.splitlines() == [_line("panel", 0), nixtla, warm]
-
-        launcher.merge_run_log(root, RESULTS)
-        assert (root / RESULTS / "runs.jsonl").read_text() == merged
+    launcher.merge_run_log(root, RESULTS)
+    assert (root / RESULTS / "runs.jsonl").read_text() == merged
 
 
 class TestRunGraph:
@@ -458,27 +436,45 @@ class TestBudget:
         assert gpu.stages == ["warm"]
 
 
-def test_the_run_log_of_an_origin_is_whole_before_the_first_stage_and_after_a_failure(
+def test_the_driver_writes_the_run_log_before_the_first_stage_and_after_a_failure(
     launcher: ModuleType, root: Path
 ) -> None:
-    """The line of ``warm`` is only in its stage file: another container overwrote the log."""
+    """``warm`` passed in an earlier launch whose driver was stopped: its line is in its file."""
     volume = FakeVolume()
-    _execute(launcher, Recorder(), volume, stage="warm")
+    _execute(launcher, Recorder(), volume, stage="warm", launch_id="earlier")
+    warm, nixtla = _line("warm", 2), _line("nixtla", 3)
     log = root / RESULTS / "runs.jsonl"
-    warm = log.read_text()
-    log.write_text("")
     seen: list[str] = []
 
-    def train(stage: str) -> None:
-        seen.append(log.read_text())
-        log.write_text("")
+    def stages(stage: str) -> None:
+        if stage == "nixtla":
+            seen.append(log.read_text())
+            _write(root, {f"launches/{RESULTS}/first/nixtla": f"{nixtla}\n".encode()})
+            return
         msg = f"{stage} failed"
         raise RuntimeError(msg)
 
     with pytest.raises(RuntimeError, match="train failed"):
-        launcher.drive(train, {"train": []}, RESULTS, "first", volume=volume, root=root)
-    assert seen == [warm]
-    assert log.read_text() == warm
+        launcher.drive(
+            stages, {"nixtla": [], "train": ["nixtla"]}, RESULTS, "first", volume=volume, root=root
+        )
+    assert seen == [f"{warm}\n"]
+    assert log.read_text() == f"{warm}\n{nixtla}\n"
+
+
+def test_the_driver_makes_the_volume_a_project_root_for_pyprojroot(
+    launcher: ModuleType, root: Path
+) -> None:
+    """Without a marker, ``from paths import ROOT`` fails in every stage process."""
+    launcher.drive(StageCalls(), {"panel": []}, RESULTS, "first", volume=FakeVolume(), root=root)
+    found = subprocess.run(
+        [sys.executable, "-c", "from pyprojroot import here; print(here())"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert Path(found) == root.resolve()
 
 
 def test_a_driver_that_modal_starts_again_runs_no_stage(launcher: ModuleType, root: Path) -> None:
